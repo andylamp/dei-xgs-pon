@@ -1,0 +1,11 @@
+[Unit]
+Description=Recheck SFP+ ONT management access after boot and reprovisioning
+
+[Timer]
+OnBootSec=20s
+OnUnitInactiveSec=60s
+AccuracySec=2s
+Unit=unifi-ont-access.service
+
+[Install]
+WantedBy=timers.target
