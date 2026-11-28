@@ -26,7 +26,9 @@ case "$command $*" in
     'iptables '*'-C '*)
         [ ! -f locked ] || exit 4
         [ -f rule ] ;;
-    'iptables '*'-A '*) : > rule ;;
+    'iptables '*'-A '*)
+        [ ! -f missing-chain ] || exit 1
+        : > rule ;;
     *) exit 2 ;;
 esac
 """
@@ -69,6 +71,20 @@ class UniFiOntAccessTests(unittest.TestCase):
         self.assertEqual(self.invoke(), (0, [SHOW, ADD, CHECK, APPEND]))
         self.assertEqual(self.invoke(), (0, [SHOW, CHECK]))
 
+    def test_recover_after_reprovision(self) -> None:
+        """Restore only the settings lost since the last successful invocation."""
+        self.assertEqual(self.invoke(), (0, [SHOW, ADD, CHECK, APPEND]))
+        for removed, expected in (
+            (("address",), [SHOW, ADD, CHECK]),
+            (("rule",), [SHOW, CHECK, APPEND]),
+            (("address", "rule"), [SHOW, ADD, CHECK, APPEND]),
+        ):
+            with self.subTest(removed=removed):
+                for setting in removed:
+                    (self.root / setting).unlink()
+                self.assertEqual(self.invoke(), (0, expected))
+                self.assertEqual(self.invoke(), (0, [SHOW, CHECK]))
+
     def test_missing_interface(self) -> None:
         """Leave the firewall untouched while waiting for the SFP+ interface."""
         (self.root / "missing-interface").touch()
@@ -81,4 +97,12 @@ class UniFiOntAccessTests(unittest.TestCase):
         (self.root / "locked").touch()
         self.assertEqual(self.invoke(), (4, [SHOW, ADD, CHECK]))
         (self.root / "locked").unlink()
+        self.assertEqual(self.invoke(), (0, [SHOW, CHECK, APPEND]))
+
+    def test_firewall_append_failure(self) -> None:
+        """Propagate a failed append and retry just the rule once the firewall is ready."""
+        (self.root / "missing-chain").touch()
+        self.assertEqual(self.invoke(), (1, [SHOW, ADD, CHECK, APPEND]))
+        self.assertFalse((self.root / "rule").exists())
+        (self.root / "missing-chain").unlink()
         self.assertEqual(self.invoke(), (0, [SHOW, CHECK, APPEND]))

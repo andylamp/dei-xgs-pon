@@ -477,59 +477,79 @@ the [static route](https://pon.wiki/guides/accessing-the-ont/#static-route) and
 
 ### Restore management access when the UDM-Pro boots
 
-On a **UDM-Pro with UniFi OS 4.x or later**, use a gateway systemd service.
+On a **UDM-Pro with UniFi OS 4.x or later**, use a gateway systemd timer.
 The [boot script](tools/unifi-ont-access.sh) uses the same `eth9`,
 `192.168.11.2/24` and destination `192.168.11.0/24` as the manual setup above.
 It checks the existing address and SNAT rule before adding either, so you can
 enable it while management access is already working. Edit the three settings
 at the top of the script if your port or subnet differs.
 
-The [service](tools/unifi-ont-access.service) runs once after the network startup
-target and retries after 15 seconds on failure, including when the interface
-is still missing. This uses the host systemd available on modern UniFi OS.
-The [UniFi Common community project](https://github.com/unifi-utilities/unifi-common)
-documents the same host boot mechanism for its general-purpose script runner.
+UniFi can reprovision the WAN interface or firewall after a boot service has
+already succeeded. With the earlier unit, `active (exited)` recorded only that
+first success. The [timer](tools/unifi-ont-access.timer) schedules the first
+check 20 seconds after boot (immediately if enabled later) and another about
+60 seconds after each pass finishes. The [service](tools/unifi-ont-access.service)
+exits after each check so the timer can start it again. If the alias or rule
+disappears, the next pass recreates the missing setting. Healthy passes leave
+both intact. This also handles `eth9` appearing late in boot.
+[systemd timer behavior](https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html)
 
 From **your computer**, in the repository root, set `gateway` to your
-**UDM-Pro's LAN address or SSH alias** and use its trusted SSH host key:
+**UDM-Pro's LAN address or SSH alias** and use its trusted SSH host key.
+These commands install the timer and migrate the earlier boot-only service.
+If you customized the gateway copy of the script, preserve those settings in
+the local copy before uploading it:
 
 ```sh
 gateway=root@10.10.1.1  # Replace with your gateway's LAN address
-tar -C tools -cf - unifi-ont-access.sh unifi-ont-access.service |
+tar -C tools -cf - unifi-ont-access.sh unifi-ont-access.service unifi-ont-access.timer |
   ssh -T -a -o StrictHostKeyChecking=yes "$gateway" '
     set -eu
     test -d /run/systemd/system && test -d /data || { echo "Expected a UniFi OS systemd gateway with /data" >&2; exit 1; }
+    unitdir=/etc/systemd/system
+    if [ -f "$unitdir/unifi-ont-access.timer" ]; then systemctl stop unifi-ont-access.timer; fi
+    if [ -f "$unitdir/unifi-ont-access.service" ]; then
+      systemctl stop unifi-ont-access.service
+      if [ "$(systemctl is-enabled unifi-ont-access.service || :)" = enabled ]; then
+        systemctl disable unifi-ont-access.service
+      fi
+    fi
     install -d -m 0700 /data/unifi-ont-access
     cd /data/unifi-ont-access
     tar --no-same-owner -xf -
-    chmod 0600 unifi-ont-access.sh unifi-ont-access.service
-    install -m 0644 unifi-ont-access.service /etc/systemd/system/unifi-ont-access.service
+    chmod 0600 unifi-ont-access.sh unifi-ont-access.service unifi-ont-access.timer
+    install -m 0644 unifi-ont-access.service unifi-ont-access.timer "$unitdir/"
     systemctl daemon-reload
-    systemctl enable unifi-ont-access.service
-    systemctl restart unifi-ont-access.service
+    systemctl enable --now unifi-ont-access.timer
   '
 ```
 
 Check these **on the gateway** now and after its next normal reboot:
 
 ```sh
-systemctl is-enabled unifi-ont-access.service
-systemctl status --no-pager unifi-ont-access.service
+systemctl is-enabled unifi-ont-access.timer
+systemctl list-timers --all unifi-ont-access.timer
 journalctl -b -u unifi-ont-access.service --no-pager
 ip -4 route get 192.168.11.1
 iptables -w 5 -t nat -C POSTROUTING -o eth9 -d 192.168.11.0/24 -j SNAT --to-source 192.168.11.2
 ```
 
-Expect `enabled`, `active (exited)`, a route using `dev eth9 src 192.168.11.2`,
-and exit status zero from `iptables -C`. Open a new SSH connection to
-`192.168.11.1` from a **LAN client** to confirm forwarding. If a later UniFi
-Network reprovision clears the working rule, rerun
-`systemctl restart unifi-ont-access.service`. After a firmware update, verify
-the unit is still present and enabled. Repeat the installation if needed.
+Expect an enabled timer with a next trigger, a route using `dev eth9 src
+192.168.11.2`, and exit status zero from `iptables -C`. The service normally
+shows `inactive (dead)` between runs. The script logs the address or SNAT rule
+when it adds one. To request an immediate check, run
+`systemctl start unifi-ont-access.service`. Open a **new SSH connection from a
+LAN client** to `192.168.11.1` to verify forwarding and the reply path.
+If access still fails while the address and rule both exist, check the rule's
+packet counter in `iptables -t nat -vnL POSTROUTING --line-numbers` when opening
+a fresh connection. An earlier NAT rule or the client's firewall policy can
+affect the path even when the intended rule exists.
+After a firmware update, check that the timer is still installed and enabled.
+If the unit files were removed, reinstall them using the steps above.
 
-To turn off automatic setup, run `systemctl disable --now unifi-ont-access.service`
-on the gateway. To remove current access as well, use the address and rule
-deletion commands above if you want those settings removed.
+To turn off reconciliation, run `systemctl disable --now unifi-ont-access.timer`
+followed by `systemctl stop unifi-ont-access.service`. To remove current access
+as well, use the address and rule deletion commands above.
 
 ### Share an authenticated SSH connection for diagnostics
 
