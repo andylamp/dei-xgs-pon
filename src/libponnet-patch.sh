@@ -361,16 +361,24 @@ lp_assess() {
 lp_lock_worker() {
     mkdir -p "${R:?installer run directory is required}" || return 1
     : >"${R}/stop" || return 1
+    # The firmware lock prevents new hook submissions. Drain an already
+    # queued launcher before replacing the worker or its selected config.
+    [ ! -L "${R}/event.lock" ] && { [ ! -e "${R}/event.lock" ] || [ -f "${R}/event.lock" ]; } || return 1
+    exec 6>>"${R}/event.lock"
     exec 7>"${R}/worker.lock"
     lp_tries=0
-    while ! flock -n 7; do
-        [ "${lp_tries}" -lt 40 ] || {
-            echo "ERROR: worker still finishing a vendor call; no binary changes" >&2
-            return 1
-        }
-        sleep 1
-        lp_tries=$((lp_tries + 1))
+    for lp_fd in 6 7; do
+        while ! flock -n "${lp_fd}"; do
+            [ "${lp_tries}" -lt 40 ] || {
+                echo "ERROR: worker still finishing a vendor call; no binary changes" >&2
+                exec 6>&- 7>&-
+                return 1
+            }
+            sleep 1
+            lp_tries=$((lp_tries + 1))
+        done
     done
+    exec 6>&-
 }
 
 lp_unlock_worker() {

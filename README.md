@@ -21,10 +21,15 @@ Manual corrections on the original test connection restored Internet access on
 VLAN 835: downstream encryption was enabled on its actual GEM ports, and an
 incorrect upstream VLAN 835-to-836 rewrite was corrected.
 
-The automated installer, VLAN 836 conversion, and phased reboot workflow have
-been tested with offline mocks. They have not yet been validated as a complete
-installation or reboot cycle on physical hardware. The tests never contact an
-ONT, router, or ISP.
+On one WAS-110-compatible module running firmware v2.8.3, a direct upgrade
+from the previous watcher preserved the saved VLAN 835 configuration. The
+module stayed in O5 and carried traffic throughout. In paired one-minute
+samples, the watcher and its helpers used 24.08% of one CPU before the upgrade
+and 0.05% during the new worker's wait between healthy checks.
+
+Offline tests cover prolonged outages, silent configuration drift, overlapping
+events, VLAN 836 conversion and phased reboots. Reconnection stability and a
+full reboot cycle with the new worker still need hardware validation.
 
 Discovery avoids fixed GEM ranges and hardware bridge-port numbers. Before an
 encryption write, the tool reads attribute 1 (Port-ID) of OMCI class 268 at the
@@ -190,7 +195,7 @@ never sourced as shell code.
 | Section | Purpose |
 | --- | --- |
 | `internet` | Service VLAN, encryption key ring, and recognized VLAN repairs |
-| `watcher` | Enable monitoring and set its polling interval |
+| `watcher` | Enable the firmware-event worker and set its retry interval |
 | `library_patch` | Explicit binary-patch opt-in and assessment/application policy |
 | `onu` | Serial, OMCC version, identity fields, and MIB profile |
 | `management` | Module IPv4 settings and failsafe startup delay |
@@ -234,14 +239,30 @@ VLAN in TOML alone does not convert an untagged service into a tagged one.
 
 | Setting | Default | Meaning and accepted values |
 | --- | --- | --- |
-| `enabled` | `true` | Keeps a background watcher checking for supported configuration resets. With `false`, a successful installation applies runtime settings once, but automatic repair after boot or reprovisioning is disabled. |
-| `interval_seconds` | `10` | Time between watcher checks; integer `5`–`300`. A new or changed mapping must be observed consistently before writes, so initial repair can require multiple polling cycles. |
+| `enabled` | `true` | Start a worker on a firmware provisioning event, keep probing outages and periodically verify a healthy service. With `false`, installation applies runtime settings once and later events do not start an automatic repair. |
+| `interval_seconds` | `10` | Seconds between initial checks and between observations during recovery. Accepts integers from `5` through `300`. |
+| `healthy_interval_seconds` | `600` | Seconds between checks after the selected service is healthy. Accepts integers from `60` through `3600`. |
 
-If you disable the watcher, rerun the installer when provisioning resets the
-working settings. A disabled watcher does not perform a one-shot repair on every
-boot. Rerun `install` to start monitoring after changing it back to `true`; an
-already-exited watcher cannot notice that file change. The firmware still
-performs packet encryption and key exchange itself.
+The worker uses the configured interval for its initial 60 seconds of retry
+sleeps. A PON state outside O5, missing numeric GEM interfaces, or a selected
+VLAN still awaiting its mapper or GEM members indicates missing provisioning.
+If this persists, the worker keeps checking automatically. Each wait doubles
+up to a maximum of 300 seconds. With the default interval the longer waits
+are 20, 40, 80, 160 and then 300 seconds. Device calls add to the elapsed time.
+An unsupported or ambiguous mapping never authorizes a repair.
+
+When provisioning returns, the worker resumes the configured interval and
+requires two fresh, matching service observations before any repair. Once it
+verifies the service, it sleeps between healthy checks. At the default
+setting it checks once every ten minutes for a silent change to the VLAN rule
+or GEM encryption. A supported mismatch starts confirmation at the normal
+retry interval.
+
+A new firmware event wakes a healthy or outage wait within ten seconds.
+Overlapping notifications coalesce into one follow-up using the first queued
+TOML path. Management-port recovery retains its separate limit of 600 seconds
+of retry sleeps per event. The ONU firmware performs packet encryption and
+key exchange.
 
 #### `[library_patch]`
 
@@ -763,7 +784,7 @@ will disconnect while the stick restarts.
 
 ### 6. Verify service and use the same workflow for updates
 
-After provisioning and the watcher have settled, inspect the stick:
+After provisioning settles, inspect the module:
 
 ```sh
 ssh root@"$module_host" 'sh /ptconf/8311/status.sh'
@@ -771,6 +792,9 @@ ssh root@"$module_host" 'tail -n 40 /ptconf/8311/install.log'
 ```
 
 Confirm that the report identifies the intended VLAN, mapper, and current GEMs.
+The live service report and the last entries in `dei835.log` show the current
+mapping and recent observations. A running worker can spend several minutes
+asleep between healthy checks or prolonged-outage probes.
 Compare key-error counter increases while traffic flows rather than expecting
 historical errors to reset to zero. For the default tagged configuration, set the
 same WAN VLAN and DHCP on the router, confirm a lease, and check Internet access
@@ -853,10 +877,13 @@ also gives the corresponding 8311 web UI pages.
 
 ### Runtime and recovery commands
 
-The firmware invokes the installed hook in `8311_fix_vlans=2` mode. A single
-lock-protected watcher polls every ten seconds by default. It waits for stable
-O5 service discovery and refuses live writes while firmware failsafe is present.
-It only writes when it detects a supported mismatch.
+In `8311_fix_vlans=2` mode, a change detected by the firmware starts one
+lock-protected worker. It waits for O5 and a stable selected-service mapping.
+It keeps checking a known registration or provisioning outage at increasing
+intervals and resumes normal checks when the selected service returns. It
+also checks healthy service periodically, including when the firmware signals
+no change. Only a supported mismatch can trigger a write, with fresh checks
+before each change.
 
 To assess reboot readiness while the connection is working, check
 `fw_printenv -n 8311_fix_vlans` on the module and compare the hashes of its
@@ -882,6 +909,21 @@ tail -n 40 /ptconf/8311/install.log
 runtime log entries and a recognized installation audit when present. These
 inspections do not write logs or configuration.
 
+With the worker enabled, it resumes repair automatically once the OLT
+provisions a supported service. A silent reset of a healthy service's VLAN or
+encryption setting is inspected at the next healthy check. To inspect the
+selected service independently at any time, run the read-only check on the
+module.
+
+```sh
+sh /ptconf/8311/keyring.sh --check
+```
+
+For an explicit one-shot repair, `sh /ptconf/8311/keyring.sh --once`
+rediscovers and verifies the service before applying a change. The module
+observes PON registration, VLAN rules and GEM settings. Confirm the WAN lease
+on the router and test Internet access from a LAN client.
+
 The firmware hook reads `[internet].vlan` from the saved
 `/ptconf/8311/dei-pon.toml`. The same hook handles VLAN 835 and VLAN 836. To
 select another TOML for an invocation, set `DEI_PON_CONFIG_PATH`. An explicit
@@ -892,10 +934,11 @@ log and lock paths are shared across both VLANs and across upgrades.
 Key-error counters are cumulative: compare increases while traffic flows rather
 than requiring an old nonzero count to become zero.
 
-The watcher reloads Internet, watcher and management-recovery settings from the
-saved TOML. Identity, MIB, management-address, and boot-policy changes require
-running the installer again and following any reported reboot phases. Use
-`check` and `install --config PATH` when updating your private configuration.
+An event worker reads Internet, watcher and management-recovery settings from
+the saved TOML on its next observation.
+Run `check` and `install --config PATH` to apply a private configuration now.
+Identity, MIB, management-address and boot-policy changes require installation
+and any reported reboot phases.
 
 Available actions are:
 
@@ -944,7 +987,7 @@ installer refuses the opt-in when the module lacks `switch_cli` or `timeout`.
 | Writes fixed bridge port 4 | Scans the switch's bridge-port table and requires exactly one port with the management identity |
 | Waits for the guide's own fixed values on bridge port 9 | Waits for the selected Internet service to be verified healthy, or for the fallback window |
 | Rewrites any state that is not the healthy one | Writes only the two detached states the guide recorded; reports any other state and leaves it alone |
-| Runs for 10 minutes after each firmware hook event | Runs for as long as the watcher runs |
+| Checks for 10 minutes after the latest firmware hook event | Finishes management checks once management and Internet service are verified healthy or its 600-second retry-sleep budget runs out |
 
 **Finding the port.** The supported layout is the one the guide recorded on a
 WAS-110 with 8311 v2.8.3: the management port is sub-interface 1 of logical
@@ -1001,8 +1044,8 @@ Limits to keep in mind:
 - If you cannot reach the module to enable it, use the `failsafe_delay` window
   after a reboot. The guide reports that management answers during that window.
 
-To turn the function off, set `enabled = false` and run `install` again. The
-watcher reads the saved TOML on its next poll and discards any pending sample.
+To turn the function off, set `enabled = false` and run `install` again with
+the updated configuration.
 Turning it off, `rollback`, and `uninstall` do not undo an earlier restore. The
 switch keeps its live state until reprovisioning or a reboot.
 

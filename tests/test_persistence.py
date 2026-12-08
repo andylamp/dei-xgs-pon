@@ -106,12 +106,13 @@ try:
         if dev in state["mappers"]:
             mapper = state["mappers"][dev]
             output = "%s: %s@pon0: <UP,LOWER_UP> mtu 1500 master sw257\n" % (mapper.get("ifindex", 46), dev)
-            output += "    pmapper mode: pcp "
+            output += "    %s mode: pcp " % mapper.get("link_kind", "pmapper")
             for pcp, gem in enumerate(mapper["gems"]):
                 output += "pcp %d: gem%s ctp: %d " % (pcp, gem, 11 + pcp)
             # Real dump repeats some GEMs for multiple PCPs; dedupe is required.
-            output += "pcp 6: gem%s pcp 7: gem%s pcpdef: 0 bp: 27\n" % (
-                mapper["gems"][0], mapper["gems"][-1])
+            if mapper["gems"]:
+                output += "pcp 6: gem%s pcp 7: gem%s pcpdef: 0 bp: 27\n" % (
+                    mapper["gems"][0], mapper["gems"][-1])
         elif dev.startswith("gem") and dev[3:] in state["gems"]:
             gem_id = dev[3:]
             gem = state["gems"][gem_id]
@@ -301,6 +302,7 @@ class MapperMockState(TypedDict):
     rules: str
     ingress: NotRequired[str]
     ifindex: NotRequired[int]
+    link_kind: NotRequired[str]
 
 
 class OmciMutation(TypedDict):
@@ -523,6 +525,22 @@ class PersistenceTests(unittest.TestCase):
         """
         return [mutation["gem"] for mutation in self.state["mutations"] if mutation["kind"] == "omci_set"]
 
+    def timed_device_calls(self) -> list[tuple[int, list[str]]]:
+        """Collect device invocations on the mock clock.
+
+        Returns:
+            Elapsed sleep seconds and device arguments for each invocation.
+
+        """
+        elapsed = 0
+        calls = []
+        for call in self.state["calls"]:
+            if call[0] == "sleep":
+                elapsed += int(call[1])
+            else:
+                calls.append((elapsed, call))
+        return calls
+
     def configure(
         self, *, vlan: int = 835, encryption: int = 3, normalize: bool = True, enabled: bool = True, interval: int = 10
     ) -> str:
@@ -532,8 +550,8 @@ class PersistenceTests(unittest.TestCase):
             vlan: Internet service to select.
             encryption: Desired unicast encryption key-ring value.
             normalize: Whether recognized VLAN repairs are permitted.
-            enabled: Whether continuous watching is enabled.
-            interval: Polling interval to record in seconds.
+            enabled: Whether the firmware hook may start a repair worker.
+            interval: Time between observations within a repair run, in seconds.
 
         Returns:
             TOML text that can also be injected during a polling pass.
@@ -898,14 +916,126 @@ class PersistenceTests(unittest.TestCase):
         self.assertEqual(["1084", "1086", "1087"], self.applied_gems())
         self.assertFalse((self.run_dir / "worker.pid").exists())
 
-    def test_watch_recovers_later_encryption_reset_without_repeated_writes(self) -> None:
-        """Verify that watch recovers later encryption reset without repeated writes."""
+    def test_healthy_worker_audits_only_once_per_quiet_interval(self) -> None:
+        """After two initial samples, use one read-only snapshot at the default healthy interval."""
         self.state = initial_state(NATIVE_RULE)
-        # Pass 2 applies; after that pass, simulated OLT resets just one GEM.
-        self.state["events"] = {"2": {"encryption": {"1085": 0}}}
-        result = self.invoke("--watch", passes=5)
+        for gem in self.state["mappers"]["pmapper1"]["gems"]:
+            self.state["gems"][str(gem)]["enc"] = DOWNSTREAM_ENCRYPTION
+        self.assert_success(self.invoke("--watch", passes=3))
+        calls = self.timed_device_calls()
+        self.assertEqual([0, 10, 610], [t for t, call in calls if call == ["pon", "psg"]])
+        for gem in self.state["mappers"]["pmapper1"]["gems"]:
+            read = ["ip", "-d", "link", "show", "dev", f"gem{gem}"]
+            self.assertEqual([0, 10, 610], [t for t, call in calls if call == read])
+        self.assertEqual({0, 10, 610}, {t for t, _ in calls})
+        self.assertEqual([], self.state["mutations"])
+        self.assertFalse((self.run_dir / "worker.pid").exists())
+
+    def test_event_repairs_vlan_when_only_the_vlan_rule_has_drifted(self) -> None:
+        """Matching encryption alone must not complete an event with a pending VLAN repair."""
+        self.state = initial_state(BAD_RULE)
+        for gem in self.state["mappers"]["pmapper1"]["gems"]:
+            self.state["gems"][str(gem)]["enc"] = DOWNSTREAM_ENCRYPTION
+        self.assert_success(self.invoke("--watch", passes=2))
+        self.assertEqual(["tc_replace"], [change["kind"] for change in self.state["mutations"]])
+        self.assertEqual(FIXED_RULE, self.state["mappers"]["pmapper1"]["rules"])
+
+    def test_long_disconnection_backs_off_and_recovers_in_the_same_worker(self) -> None:
+        """Check stale GEMs cheaply until O5 returns, then take two fresh observations."""
+        self.state["pon_state"] = 40
+        # O5 returns 670 simulated seconds after startup, inside a five-minute wait.
+        self.state["events"] = {"67": {"pon_state": 51}, "98": {"stop": True}}
+        self.assert_success(self.invoke("--watch", passes=18))
+        calls = self.timed_device_calls()
+        probes = list(dict.fromkeys(t for t, call in calls if call == ["pon", "psg"]))
+        first_discovery = next(t for t, call in calls if call[0] in {"ip", "tc", "omci_pipe.sh"})
+        first_write = next(t for t, call in calls if call[:2] == ["omci_pipe.sh", "meads"])
+        self.assertEqual([0, 10, 20, 30, 40, 50, 60, 80, 120, 200, 360, 660, 960, 970], probes)
+        self.assertEqual(960, first_discovery)
+        self.assertEqual(970, first_write)
+        self.assertEqual(["1084", "1086", "1087"], self.applied_gems())
+        self.assertFalse((self.run_dir / "worker.pid").exists())
+
+    def test_outage_backoff_honors_cooperative_stop(self) -> None:
+        """The installer can stop the worker inside a long backoff without another probe."""
+        self.state["pon_state"] = 23
+        self.state["events"] = {"37": {"stop": True}}
+        result = self.invoke("--watch", passes=18)
         self.assert_success(result)
+        self.assertIn("stopped on request", result.stdout)
+        self.assertEqual(37, self.state["sleeps"])
+        self.assertEqual("sleep", self.state["calls"][-1][0])
+        self.assertEqual([], self.state["mutations"])
+        self.assertFalse((self.run_dir / "worker.pid").exists())
+
+    def test_registered_pon_recovers_when_selected_service_arrives_late(self) -> None:
+        """Existing GEMs on other services do not end the wait for the configured VLAN."""
+        mapper = self.state["mappers"]["pmapper1"].copy()
+        self.state["mappers"]["pmapper1"]["rules"] = NATIVE_RULE.replace("835", "839")
+        self.state["events"] = {"10": {"mappers": {"pmapper1": mapper}}}
+        self.assert_success(self.invoke("--watch", passes=11))
+        self.assertEqual(["1084", "1086", "1087"], self.applied_gems())
+        self.assertEqual(FIXED_RULE, self.state["mappers"]["pmapper1"]["rules"])
+        self.assertFalse((self.run_dir / "worker.pid").exists())
+
+    def test_outage_backoff_reloads_disabled_configuration_before_discovery(self) -> None:
+        """Turning the worker off during a long outage prevents a later repair."""
+        self.configure()
+        self.state["pon_state"] = 23
+        self.state["events"] = {"13": {"config_text": "schema_version=1\n[watcher]\nenabled=false\n", "pon_state": 51}}
+        result = self.invoke("--watch", passes=18)
+        self.assert_success(result)
+        self.assertIn("disabled by configuration", result.stdout)
+        self.assertFalse(any(call[0] in {"tc", "ip", "omci_pipe.sh"} for call in self.state["calls"]))
+        self.assertEqual([], self.state["mutations"])
+
+    def test_invalid_pon_replies_do_not_extend_the_outage_probe_window(self) -> None:
+        """A driver error or a conflicting response does not establish a disconnected line."""
+        for reply in ("errorcode=-16 current=40\n", "errorcode=0 current=40 current=51\n"):
+            with self.subTest(reply=reply):
+                self.state = initial_state()
+                self.state["pon_reply"] = reply
+                result = self.invoke("--watch", passes=14)
+                self.assert_success(result)
+                calls = self.state["calls"]
+                self.assertEqual(60, sum(int(call[1]) for call in calls if call[0] == "sleep"))
+                self.assertFalse(any(call[0] in {"ip", "tc", "omci_pipe.sh"} for call in calls))
+                self.assertEqual([], self.state["mutations"])
+
+    def test_only_recognized_empty_mapper_extends_outage_probes(self) -> None:
+        """An empty mapper is provisioning, while an unrecognized driver response remains blocked."""
+        for kind, expected_last_probe in (("pmapper", 120), ("unknown", 60)):
+            with self.subTest(kind=kind):
+                self.state = initial_state(NATIVE_RULE)
+                mapper = self.state["mappers"]["pmapper1"]
+                mapper["gems"] = []
+                mapper["link_kind"] = kind
+                self.assert_success(self.invoke("--watch", passes=9))
+                probes = [t for t, call in self.timed_device_calls() if call == ["pon", "psg"]]
+                self.assertEqual(expected_last_probe, probes[-1])
+                self.assertEqual([], self.state["mutations"])
+
+    def test_long_interval_keeps_a_final_settle_sample_within_the_window(self) -> None:
+        """A 300-second configured interval still admits a bounded second observation."""
+        self.configure(interval=300)
+        self.assert_success(self.invoke("--watch", passes=2))
+        self.assertEqual([["sleep", "10"]] * 6, [call for call in self.state["calls"] if call[0] == "sleep"])
+        self.assertEqual(["1084", "1086", "1087"], self.applied_gems())
+
+    def test_healthy_worker_recovers_silent_encryption_drift_without_a_hook(self) -> None:
+        """Repair observations use the normal cadence after a healthy audit detects drift."""
+        self.state = initial_state(NATIVE_RULE)
+        self.configure()
+        with (self.conf / "dei-pon.toml").open("a") as config:
+            config.write("healthy_interval_seconds = 60\n")
+        self.state["events"] = {"2": {"encryption": {"1085": 0}}}
+        self.assert_success(self.invoke("--watch", passes=5))
         self.assertEqual(["1084", "1086", "1087", "1085"], self.applied_gems())
+        calls = self.timed_device_calls()
+        reads = [t for t, call in calls if call == ["ip", "-d", "link", "show", "dev", "gem1085"]]
+        write = next(t for t, call in calls if call[:4] == ["omci_pipe.sh", "meads", "268", "1085"])
+        self.assertIn(70, reads)
+        self.assertIn(write, (80, 90))
         self.assertTrue(all(self.state["gems"][str(g)]["enc"] == DOWNSTREAM_ENCRYPTION for g in range(1084, 1088)))
 
     def test_watch_reallocates_gems_and_waits_for_new_stable_signature(self) -> None:
@@ -915,10 +1045,11 @@ class PersistenceTests(unittest.TestCase):
         replacement["gems"] = [3210, 3211]
         replacement_gems = copy.deepcopy(self.state["gems"])
         replacement_gems.update({"3210": {"enc": 0}, "3211": {"enc": 0}})
-        self.state["events"] = {"2": {"mappers": {"pmapper1": replacement}, "replace_gems": replacement_gems}}
+        self.state["events"] = {"1": {"mappers": {"pmapper1": replacement}, "replace_gems": replacement_gems}}
         result = self.invoke("--watch", passes=5)
         self.assert_success(result)
-        self.assertEqual(["1084", "1086", "1087", "3210", "3211"], self.applied_gems())
+        self.assertEqual(["3210", "3211"], self.applied_gems())
+        self.assertIn("Waiting for stable VLAN 835: pmapper1 GEMs=3210 3211", result.stdout)
 
     def test_non_o5_session_is_not_modified(self) -> None:
         """Verify that non-O5 session is not modified."""
@@ -1073,7 +1204,7 @@ class PersistenceTests(unittest.TestCase):
         self.assertEqual([], self.state["mutations"])
         queried = [call[2] for call in self.state["calls"] if call[:2] == ["pon", "gpcg"]]
         self.assertEqual(["1084", "1085", "1086", "1087"], queried)
-        self.assertIn("Watcher: not running", result.stdout)
+        self.assertIn("Event worker: not running", result.stdout)
 
     def test_status_returns_failure_for_a_failed_pon_query(self) -> None:
         """Report failed PON inspection without claiming a successful status check."""
@@ -1254,12 +1385,12 @@ class PersistenceTests(unittest.TestCase):
         """Verify that watcher reloads service choice and interval."""
         self.configure(vlan=835, interval=15)
         changed = "schema_version = 1\n[internet]\nvlan = 836\n[watcher]\ninterval_seconds = 20\n"
-        self.state["events"] = {"2": {"config_text": changed}}
-        result = self.invoke("--watch", passes=5)
+        self.state["events"] = {"1": {"config_text": changed}}
+        result = self.invoke("--watch", passes=3)
         self.assert_success(result)
-        self.assertEqual(["1084", "1086", "1087", "1080", "1081", "1082", "1083"], self.applied_gems())
+        self.assertEqual(["1080", "1081", "1082", "1083"], self.applied_gems())
         intervals = [call[1] for call in self.state["calls"] if call[0] == "sleep"]
-        self.assertEqual(["15", "15", "20", "20"], intervals)
+        self.assertEqual(["10", "5", "10", "10"], intervals)
 
     def test_watcher_recovers_from_temporary_invalid_config(self) -> None:
         """Verify that watcher recovers from temporary invalid config."""
@@ -1399,9 +1530,10 @@ printf '%s\n' "$DEI_LOG_BUFFER"
         replacement["gems"] = [401, 9021, 45000]
         replacement_gems = copy.deepcopy(self.state["gems"])
         replacement_gems.update({str(gem): {"enc": 0} for gem in replacement["gems"]})
-        self.state["events"] = {"2": {"mappers": {"pmapper1": replacement}, "replace_gems": replacement_gems}}
-        result = self.invoke("--watch", passes=6)
-        self.assert_success(result)
+        self.assert_success(self.invoke("--watch", passes=2))
+        self.state["mappers"]["pmapper1"] = replacement
+        self.state["gems"] = replacement_gems
+        self.assert_success(self.invoke("--watch", passes=2))
         log = (self.conf / "dei835.log").read_text()
         self.assertEqual(2, log.count("Discovery source:"))
         self.assertIn("GEMs=401 9021 45000", log)

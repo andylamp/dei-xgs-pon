@@ -351,11 +351,13 @@ class ManagementRecoveryTests(unittest.TestCase):
     def test_changed_interface_inventory_restarts_the_fallback_window(self) -> None:
         """Treat recreated service interfaces as provisioning that is still moving."""
         self.configure(interval=60)
-        self.service(pon_state=NOT_O5, events={"2": {"interfaces": ["gem9000"]}})
+        # Long retry sleeps check the stop marker every ten seconds.
+        at_second_interval: dict[str, support.ModuleEvent] = {"12": {"interfaces": ["gem9000"]}}
+        self.service(pon_state=NOT_O5, events=at_second_interval)
         self.watch(4)
         self.assertEqual([], self.writes())
         (self.module.net / "gem9000").unlink()
-        self.service(pon_state=NOT_O5, events={"2": {"interfaces": ["gem9000"]}})
+        self.service(pon_state=NOT_O5, events=at_second_interval)
         self.watch(5)
         self.assertEqual([LCT], self.writes())
 
@@ -377,11 +379,13 @@ class ManagementRecoveryTests(unittest.TestCase):
         """Stop retrying a write that fails or does not take effect."""
         for marker in ("ignore-writes", "fail-writes"):
             with self.subTest(marker=marker):
-                self.idle_line()
+                self.configure(interval=60)
+                self.service(pon_state=NOT_O5)
                 self.ports({"3": UNI, LCT: MOVED, "9": SERVICE})
                 (self.switch / "writes").unlink(missing_ok=True)
                 (self.switch / marker).touch()
-                log = self.watch(9)
+                # Continue beyond the management window while the PON is down.
+                log = self.watch(14)
                 (self.switch / marker).unlink()
                 self.assertEqual([LCT, LCT, LCT], self.writes())
                 self.assertEqual(MOVED, self.record())
@@ -390,11 +394,14 @@ class ManagementRecoveryTests(unittest.TestCase):
 
     def test_port_detached_again_is_restored_again(self) -> None:
         """Follow later provisioning that detaches the port a second time."""
-        self.service(events={"3": {"switch": {LCT: MOVED}}})
-        log = self.watch(5)
+        first = self.watch(5)
+        self.assertEqual([LCT], self.writes())
+        self.ports({"3": UNI, LCT: MOVED, "9": SERVICE})
+        second = self.watch(5)
         self.assertEqual([LCT, LCT], self.writes())
         self.assertEqual(HEALTHY, self.record())
-        self.assertEqual(2, log.count("Management port restored:"))
+        self.assertIn("Management port restored:", first)
+        self.assertIn("Management port restored:", second)
 
     def test_clearing_the_opt_in_stops_recovery_before_a_write(self) -> None:
         """Honor a configuration change made while a sample is pending."""
@@ -403,6 +410,17 @@ class ManagementRecoveryTests(unittest.TestCase):
         self.watch(3)
         self.assertEqual([], self.writes())
         self.assertEqual(EMPTY_MAP, self.record())
+
+    def test_service_revalidation_observes_opt_out_before_next_switch_read(self) -> None:
+        """A config change during a GEM read must prevent further optional switch access."""
+        opt_out = self.configure(recovery=False)
+        self.configure()
+        self.module.state["gems"]["1084"]["enc"] = 0
+        self.module.state["omci_port_events"] = {"1084": {"1": {"config_text": opt_out}}}
+        result = self.module.invoke("--watch", passes=2)
+        self.module.assert_success(result)
+        self.assertEqual(1, sum(call.endswith(f"nBridgePortId={LCT}") for call in self.lines("calls")))
+        self.assertEqual([], self.writes())
 
     def test_missing_helper_is_reported_without_switch_access(self) -> None:
         """Report an incomplete installation instead of guessing."""

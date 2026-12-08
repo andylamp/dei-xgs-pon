@@ -29,10 +29,13 @@ else
 fi
 dei_pid=$(cat "${DEI_RUN}/worker.pid" 2>/dev/null)
 case "${dei_pid}" in
-    '' | *[!0-9]*) echo "Watcher: not running" ;;
+    '') if [ "${DEI_WATCH_ENABLED:-true}" = false ]; then
+        echo "Event worker: disabled by configuration"
+    else echo "Event worker: not running"; fi ;;
+    *[!0-9]*) echo "Event worker: invalid PID file" ;;
     *) if kill -0 "${dei_pid}" 2>/dev/null && tr '\000' ' ' <"/proc/${dei_pid}/cmdline" | grep -q 'keyring.sh --watch'; then
-        echo "Watcher: running (PID ${dei_pid})"
-    else echo "Watcher: not running (stale PID file)"; fi ;;
+        echo "Event worker: running (PID ${dei_pid})"
+    else echo "Event worker: not running (stale PID file)"; fi ;;
 esac
 if [ -L "${DEI_DIR}/dei835.log" ] || { [ -e "${DEI_DIR}/dei835.log" ] && [ ! -f "${DEI_DIR}/dei835.log" ]; }; then
     echo 'Runtime log is not a regular managed file; contents were not displayed.'

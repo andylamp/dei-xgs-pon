@@ -164,7 +164,7 @@ worker_paths_check() {
         echo 'ERROR: Invalid worker directory' >&2
         return 1
     fi
-    for worker_file in stop worker.lock; do
+    for worker_file in stop event.lock worker.lock; do
         regular_or_absent "${R}/${worker_file}" || { echo "ERROR: Invalid worker ${worker_file} path" >&2; return 1; }
     done
 }
@@ -397,11 +397,11 @@ elif [ -e "${LP_ROOT}/ptconf/.failsafe" ]; then
 elif [ "${CFG_WATCHER_ENABLED}" = true ] && [ "${DEI835_SKIP_START:-0}" != 1 ]; then
     INSTALL_AUDIT_PHASE=watcher-started
     DEI_PON_CONFIG_PATH="${D}/dei-pon.toml" DEI_PON_CONF_DIR="${D}" DEI_PON_RUN_DIR="${R}" sh "${D}/vlan_fixes_hook.sh" 8>&- || die "Installed, but watcher launch failed"
-    echo "Watcher requested. Check: sh ${D}/status.sh"
+    echo "Event worker requested. Check: sh ${D}/status.sh"
 elif [ "${CFG_WATCHER_ENABLED}" = false ] && [ "${DEI835_SKIP_START:-0}" != 1 ]; then
     INSTALL_AUDIT_PHASE=runtime-once
     DEI_PON_CONFIG_PATH="${D}/dei-pon.toml" DEI_PON_CONF_DIR="${D}" sh "${D}/keyring.sh" --once 8>&- || die "Setup saved; one-shot runtime application is pending. Retry after PON provisioning settles."
-    echo "Runtime settings applied once; continuous watching is disabled."
+    echo "Runtime settings applied once; automatic event repairs are disabled."
 else
     INSTALL_AUDIT_PHASE=configured
     echo "Configuration saved; watcher is disabled or startup was deferred."

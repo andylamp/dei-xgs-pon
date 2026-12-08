@@ -1,6 +1,5 @@
 #!/bin/sh
-# DEI selected-service repair. One background watcher per boot/session.
-# Polling interval and behavior come from dei-pon.toml; writes require a verified mismatch.
+# DEI selected-service repair. Firmware events interrupt slow monitoring.
 # Optional management-port recovery runs only in the watcher, after explicit opt-in.
 DEI_DIR=${DEI_PON_CONF_DIR:-${DEI835_CONF_DIR:-/ptconf/8311}}
 . "${DEI_DIR}/dei-835-lib.sh" || exit 1
@@ -44,7 +43,7 @@ if [ "${DEI_MODE}" != --watch ]; then
     exec 9>"${DEI_RUN}/worker.lock"
     flock -n 9 || {
         dei_report_discovery
-        echo "Watcher already running; it will repair any mismatch"
+        echo "Repair lock is busy; an enabled monitor checks again on its schedule or a firmware event"
         exit 0
     }
     DEI_LOGGING=1
@@ -57,22 +56,43 @@ if [ "${DEI_MODE}" != --watch ]; then
 fi
 
 mkdir -p "${DEI_RUN}" || exit 1
-exec 9>"${DEI_RUN}/worker.lock"
+if [ ! /proc/self/fd/9 -ef "${DEI_RUN}/worker.lock" ]; then
+    exec 9>>"${DEI_RUN}/worker.lock"
+fi
 flock -n 9 || exit 0
+[ ! -e "${DEI_RUN}/stop" ] || exit 0
 printf '%s\n' "$$" >"${DEI_RUN}/worker.pid"
 trap 'rm -f "${DEI_RUN}/worker.pid"' EXIT
 trap 'exit 0' TERM INT HUP
 DEI_LOGGING=1
-dei_log "Watcher started; loading dei-pon.toml each polling cycle"
+dei_log "Firmware event: waiting for stable service provisioning"
 dei_flush_log || exit 1
 DEI_PREVIOUS=
 DEI_LAST_REPORT=
 DEI_LAST_DISCOVERY=
 DEI_LAST_BLOCKED_DISCOVERY=
 DEI_PASSES=0
+dei_slept=0
+dei_phase=active
+dei_recent_outage=0
+dei_backoff=0
+dei_management_left=600
+
+# Only yield to a live firmware launcher waiting on this worker. An empty
+# lock or a PID left behind by a dead launcher cannot strand outage recovery.
+dei_event_waiting() {
+    [ -s "${DEI_RUN}/event.lock" ] && IFS= read -r dei_launcher <"${DEI_RUN}/event.lock" || return 1
+    case "${dei_launcher}" in
+        '' | *[!0-9]*) return 1 ;;
+        *) [ "/proc/${dei_launcher}/fd/6" -ef "${DEI_RUN}/event.lock" ] &&
+            [ "/proc/${dei_launcher}/fd/9" -ef "${DEI_RUN}/worker.lock" ] ;;
+    esac
+}
+
 while :; do
     DEI_APPLY_INVALIDATED=0
     DEI_SERVICE_SETTLED=0
+    DEI_WAITING_FOR_SERVICE=0
     [ ! -e "${DEI_RUN}/stop" ] || {
         dei_log "Watcher stopped on request"
         break
@@ -95,7 +115,13 @@ while :; do
         2) ;;
         *) DEI_ERROR="Cannot confirm hook-only mode; waiting without changes" ;;
     esac
-    if [ "${DEI_CONFIG_READY}" = 1 ] && [ "${DEI_FIX_MODE}" = 2 ] && dei_discover; then
+    dei_manage=0
+    if [ "${DEI_CONFIG_READY}" = 1 ] && [ "${DEI_FIX_MODE}" = 2 ] &&
+        [ "${DEI_LCT_ENABLED}" = true ] && [ "${dei_management_left}" -gt 0 ]; then
+        dei_manage=1
+    fi
+    if [ "${DEI_CONFIG_READY}" = 1 ] && [ "${DEI_FIX_MODE}" = 2 ] && dei_discover event; then
+        if [ "${dei_recent_outage}" = 1 ]; then dei_slept=0; fi
         if [ "${DEI_SIGNATURE}" = "${DEI_PREVIOUS}" ]; then
             if [ "${DEI_SIGNATURE}" != "${DEI_LAST_DISCOVERY}" ]; then
                 dei_report_discovery
@@ -103,11 +129,19 @@ while :; do
             fi
             dei_flush_log || exit 1
             DEI_LAST_BLOCKED_DISCOVERY=
-            if dei_apply; then
-                DEI_REPORT="Healthy VLAN ${DEI_VLAN}: ${DEI_MAPPER} GEMs=${DEI_GEMS}"
+            if [ "${dei_manage}" = 0 ] && dei_event_matches_target; then
+                DEI_SERVICE_SETTLED=1
+            elif [ "${dei_phase}" = healthy ]; then
+                # The preceding sample may be ten minutes old. This audit is
+                # the first of two fresh observations required before repair.
+                DEI_REPORT="Service settings changed; waiting for fresh confirmation"
+            elif dei_apply; then
                 DEI_SERVICE_SETTLED=1
             else
                 DEI_REPORT="Repair incomplete; will retry"
+            fi
+            if [ "${DEI_SERVICE_SETTLED}" = 1 ]; then
+                DEI_REPORT="Healthy VLAN ${DEI_VLAN}: ${DEI_MAPPER} GEMs=${DEI_GEMS}"
             fi
         else
             DEI_REPORT="Waiting for stable VLAN ${DEI_VLAN}: ${DEI_MAPPER} GEMs=${DEI_GEMS}"
@@ -142,7 +176,10 @@ while :; do
     # Management recovery follows the selected service's own repair and needs
     # the same confirmed hook-only mode. It never widens what that repair may
     # change, and a cleared opt-in discards every pending sample.
-    if [ "${DEI_CONFIG_READY}" = 1 ] && [ "${DEI_FIX_MODE}" = 2 ] && [ "${DEI_LCT_ENABLED}" = true ]; then
+    DEI_LCT_STATE=
+    # Service revalidation can reload the TOML during this pass.
+    if [ "${DEI_LCT_ENABLED}" != true ]; then dei_manage=0; fi
+    if [ "${dei_manage}" = 1 ]; then
         if dei_lct_load; then
             dei_lct_watch "${DEI_SERVICE_SETTLED}"
         elif [ "${DEI_LCT_MISSING:-0}" != 1 ]; then
@@ -152,10 +189,57 @@ while :; do
     elif [ "${DEI_LCT_LOADED:-0}" = 1 ]; then
         dei_lct_forget
     fi
-    dei_flush_log || exit 1
     DEI_PASSES=$((DEI_PASSES + 1))
-    # Nonzero limit is for offline simulations; normal operation has no limit.
+    # Offline simulations can stop after a known number of observations.
     if [ "${DEI835_MAX_PASSES:-0}" -gt 0 ] && [ "${DEI_PASSES}" -ge "${DEI835_MAX_PASSES}" ]; then break; fi
-    sleep "${DEI_INTERVAL}"
+    dei_recent_outage=${DEI_WAITING_FOR_SERVICE}
+    if [ "${dei_phase}" = healthy ] || { [ "${dei_phase}" = outage ] && [ "${DEI_WAITING_FOR_SERVICE}" = 0 ]; }; then
+        dei_slept=0
+        dei_backoff=0
+    fi
+    dei_remaining=$((60 - dei_slept))
+    # Never shorten the interval counted by the optional management helper.
+    if [ "${dei_manage}" = 1 ]; then
+        if [ "${dei_management_left}" -lt "${DEI_INTERVAL}" ]; then
+            dei_management_left=0
+            dei_manage=0
+        elif [ "${dei_management_left}" -gt "${dei_remaining}" ]; then
+            dei_remaining=${dei_management_left}
+        fi
+    fi
+    if [ "${DEI_SERVICE_SETTLED}" = 1 ] && { [ "${dei_manage}" = 0 ] || [ "${DEI_LCT_STATE}" = healthy ]; }; then
+        if [ "${dei_phase}" != healthy ]; then dei_log "Service verified; next healthy check in ${DEI_HEALTHY_INTERVAL}s"; fi
+        dei_phase=healthy
+        dei_wait=${DEI_HEALTHY_INTERVAL}
+        dei_management_left=0
+    elif [ "${dei_remaining}" -gt 0 ]; then
+        dei_phase=active
+        dei_wait=${DEI_INTERVAL}
+        if [ "${dei_wait}" -gt "${dei_remaining}" ]; then dei_wait=${dei_remaining}; fi
+    elif [ "${DEI_WAITING_FOR_SERVICE}" = 1 ]; then
+        dei_previous_delay=${dei_backoff}
+        if [ "${dei_backoff}" -lt "${DEI_INTERVAL}" ]; then dei_backoff=${DEI_INTERVAL}; fi
+        dei_backoff=$((dei_backoff * 2))
+        if [ "${dei_backoff}" -gt 300 ]; then dei_backoff=300; fi
+        if [ "${dei_phase}" != outage ] || [ "${dei_previous_delay}" != "${dei_backoff}" ]; then
+            dei_log "Service unavailable; next probe in ${dei_backoff}s"
+        fi
+        dei_phase=outage
+        dei_wait=${dei_backoff}
+    else
+        dei_log "Provisioning observation window ended; waiting for another firmware event"
+        break
+    fi
+    dei_flush_log || exit 1
+    # Long configured intervals must still let an installer stop us promptly.
+    while [ "${dei_wait}" -gt 0 ] && [ ! -e "${DEI_RUN}/stop" ]; do
+        if [ "${dei_phase}" != active ] && dei_event_waiting; then break 2; fi
+        dei_chunk=${dei_wait}
+        if [ "${dei_chunk}" -gt 10 ]; then dei_chunk=10; fi
+        sleep "${dei_chunk}" || exit 1
+        dei_wait=$((dei_wait - dei_chunk))
+        if [ "${dei_phase}" = active ]; then dei_slept=$((dei_slept + dei_chunk)); fi
+        if [ "${dei_management_left}" -gt 0 ]; then dei_management_left=$((dei_management_left - dei_chunk)); fi
+    done
 done
 dei_flush_log

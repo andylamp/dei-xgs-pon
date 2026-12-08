@@ -240,6 +240,18 @@ class InstallerTests(unittest.TestCase):
         self.success(self.invoke("rollback"))
         self.assert_runtime_absent()
 
+    def test_rollback_waits_for_queued_event(self) -> None:
+        """Keep every runtime payload in place until the admitted firmware event drains."""
+        self.success(self.invoke("install"))
+        with (self.fixture.run_dir / "event.lock").open("ab") as queued:
+            fcntl.flock(queued, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = self.invoke("rollback")
+            self.assertNotEqual(0, result.returncode)
+            for name in RUNTIME:
+                self.assertEqual((support.SOURCE / name).read_bytes(), (self.conf / name).read_bytes(), name)
+        self.success(self.invoke("rollback"))
+        self.assert_runtime_absent()
+
     def test_install_ignores_preexisting_predictable_staging_symlinks(self) -> None:
         """Keep unrelated files intact when legacy staging names are symlinks."""
         for name in ("keyring.sh.dei-new", "dei-pon.toml.new"):
