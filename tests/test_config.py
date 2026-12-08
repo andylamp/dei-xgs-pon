@@ -17,6 +17,7 @@ DEFAULTS = {
     "CFG_INTERNET_NORMALIZE_VLAN": "true",
     "CFG_WATCHER_ENABLED": "true",
     "CFG_WATCHER_INTERVAL_SECONDS": "10",
+    "CFG_WATCHER_HEALTHY_INTERVAL_SECONDS": "600",
     "CFG_LIBRARY_PATCH_ENABLED": "false",
     "CFG_LIBRARY_PATCH_POLICY": "auto",
     "CFG_ONU_SERIAL": "",
@@ -131,6 +132,7 @@ normalize_vlan = false
 [watcher]
 enabled = false
 interval_seconds = 300
+healthy_interval_seconds = 3600
 [library_patch]
 enabled = true
 policy = 'never'
@@ -155,6 +157,7 @@ persistent_root = 'enabled'
             CFG_INTERNET_NORMALIZE_VLAN="false",
             CFG_WATCHER_ENABLED="false",
             CFG_WATCHER_INTERVAL_SECONDS="300",
+            CFG_WATCHER_HEALTHY_INTERVAL_SECONDS="3600",
             CFG_LIBRARY_PATCH_ENABLED="true",
             CFG_LIBRARY_PATCH_POLICY="never",
             CFG_ONU_SERIAL="ZTEG1234abcd",
@@ -365,10 +368,17 @@ persistent_root = 'enabled'
     def test_watcher_and_failsafe_boundaries(self) -> None:
         """Accept boundary timings and reject values outside allowed ranges."""
         self.assert_valid("schema_version=1\n[watcher]\ninterval_seconds=5\n", CFG_WATCHER_INTERVAL_SECONDS="5")
+        self.assert_valid(
+            "schema_version=1\n[watcher]\nhealthy_interval_seconds=60\n",
+            CFG_WATCHER_HEALTHY_INTERVAL_SECONDS="60",
+        )
         self.assert_valid("schema_version=1\n[management]\nfailsafe_delay=0\n", CFG_MANAGEMENT_FAILSAFE_DELAY="0")
         for value in (0, 4, 301):
             with self.subTest(interval=value):
                 self.assert_invalid(f"schema_version=1\n[watcher]\ninterval_seconds={value}\n")
+        for value in ("0", "59", "3601", "60.0", "'600'"):
+            with self.subTest(healthy_interval=value):
+                self.assert_invalid(f"schema_version=1\n[watcher]\nhealthy_interval_seconds={value}\n")
         for value in (301, 600, 601):
             with self.subTest(failsafe_delay=value):
                 self.assert_invalid(f"schema_version=1\n[management]\nfailsafe_delay={value}\n")

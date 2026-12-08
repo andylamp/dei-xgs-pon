@@ -21,6 +21,7 @@ dei_runtime_config() {
     DEI_NORMALIZE=true
     DEI_WATCH_ENABLED=true
     DEI_INTERVAL=10
+    DEI_HEALTHY_INTERVAL=600
     # Management recovery stays unknown until a configuration is established.
     DEI_LCT_ENABLED=unknown
     dei_select_config_path
@@ -57,6 +58,9 @@ dei_runtime_config() {
     DEI_NORMALIZE=${CFG_INTERNET_NORMALIZE_VLAN}
     DEI_WATCH_ENABLED=${CFG_WATCHER_ENABLED}
     DEI_INTERVAL=${CFG_WATCHER_INTERVAL_SECONDS}
+    # Scheduling only; this value does not select or authorize a repair.
+    # shellcheck disable=SC2034
+    DEI_HEALTHY_INTERVAL=${CFG_WATCHER_HEALTHY_INTERVAL_SECONDS}
     DEI_LCT_ENABLED=${CFG_MANAGEMENT_RECOVERY_ENABLED}
     DEI_CONFIG_SIGNATURE="${DEI_VLAN}:${DEI_ENCRYPTION}:${DEI_NORMALIZE}:${DEI_WATCH_ENABLED}:${DEI_INTERVAL}"
 }
@@ -127,6 +131,7 @@ dei_read_pon() {
 
 dei_ready() {
     DEI_READY_ERROR=
+    DEI_PON_DOWN=0
     dei_failsafe="${DEI835_MODULE_ROOT:-}/ptconf/.failsafe"
     if [ -e "${dei_failsafe}" ] || [ -L "${dei_failsafe}" ]; then
         DEI_READY_ERROR="firmware failsafe is present; no runtime changes"
@@ -145,13 +150,21 @@ dei_ready() {
             records++
             for(i=1;i<=NF;i++) {
                 if($i ~ /^errorcode=/) {errors++; if($i=="errorcode=0") ok=1}
-                if($i ~ /^current=/) {states++; if($i=="current=51") ready=1}
+                if($i ~ /^current=/) {states++; if($i ~ /^current=[0-9]+$/) numeric=1; if($i=="current=51") ready=1}
             }
         }
-        END {exit !(records==1 && errors==1 && states==1 && ok && ready)}'; then
+        END {
+            if(records!=1 || errors!=1 || states!=1 || !ok || !numeric) exit 1
+            # Separate a real non-O5 response from awk or input errors.
+            exit (ready ? 0 : 42)
+        }'; then
         return 0
+    elif [ "$?" = 42 ]; then
+        DEI_PON_DOWN=1
+        DEI_READY_ERROR="waiting for PON O5"
+    else
+        DEI_READY_ERROR="invalid PON status response; no runtime changes"
     fi
-    DEI_READY_ERROR="waiting for PON O5"
     return 1
 }
 
@@ -498,7 +511,18 @@ EOF
     fi
 }
 
+dei_has_numeric_gems() {
+    for dei_path in "${DEI_NET}"/gem[0-9]*; do
+        case "${dei_path##*/gem}" in
+            '' | *[!0-9]*) continue ;;
+            *) if [ -e "${dei_path}" ]; then return 0; fi ;;
+        esac
+    done
+    return 1
+}
+
 dei_discover() {
+    DEI_WAITING_FOR_SERVICE=0
     DEI_MAPPER=
     DEI_GEMS=
     DEI_RULE=
@@ -507,8 +531,27 @@ dei_discover() {
     DEI_DISCOVERY_VALID=0
     DEI_GEM_DETAILS=
     DEI_SERVICE_IDENTITY=
-    dei_runtime_config || return 1
+    if [ "${1:-}" = event ]; then
+        # The event worker already validated this pass's configuration. Match
+        # the guide's cheap readiness check, accepting any numeric Port-ID.
+        if [ ! -d "${DEI_NET}" ] || [ ! -r "${DEI_NET}" ] || [ ! -x "${DEI_NET}" ]; then
+            DEI_ERROR="cannot inspect network interfaces"
+            return 1
+        fi
+        if ! dei_has_numeric_gems; then
+            if [ -e "${DEI835_MODULE_ROOT:-}/ptconf/.failsafe" ] || [ -L "${DEI835_MODULE_ROOT:-}/ptconf/.failsafe" ]; then
+                DEI_ERROR="firmware failsafe is present; no runtime changes"
+                return 1
+            fi
+            DEI_WAITING_FOR_SERVICE=1
+            DEI_ERROR="waiting for numeric GEM interfaces"
+            return 1
+        fi
+    else
+        dei_runtime_config || return 1
+    fi
     dei_ready || {
+        DEI_WAITING_FOR_SERVICE=${DEI_PON_DOWN}
         DEI_ERROR=${DEI_READY_ERROR}
         return 1
     }
@@ -541,6 +584,7 @@ dei_discover() {
         DEI_RULE=${dei_kind}
     done
     [ -n "${DEI_MAPPER}" ] || {
+        DEI_WAITING_FOR_SERVICE=1
         DEI_ERROR="waiting for VLAN-${DEI_VLAN} service mapper"
         return 1
     }
@@ -554,6 +598,13 @@ dei_discover() {
         ' | sort -nu | tr '\n' ' ')
     DEI_GEMS=${DEI_GEMS% }
     [ -n "${DEI_GEMS}" ] || {
+        if ! printf '%s\n' "${dei_link}" | awk '$1=="pmapper" {found=1} END {exit !found}'; then
+            DEI_ERROR="unrecognized mapper details for ${DEI_MAPPER}; no changes"
+            return 1
+        fi
+        # The worker consumes this discovery result to schedule its next probe.
+        # shellcheck disable=SC2034
+        DEI_WAITING_FOR_SERVICE=1
         DEI_ERROR="waiting for GEM members on ${DEI_MAPPER}"
         return 1
     }
@@ -594,6 +645,19 @@ dei_revalidate_service() {
         dei_log "${DEI_ERROR}; retry after fresh stable discovery"
         return 1
     fi
+}
+
+# A complete current discovery already records every selected GEM's encryption.
+# A matching snapshot completes a read-only event; any repair still passes
+# through the full preflight, identity checks and readbacks in dei_apply.
+dei_event_matches_target() {
+    [ "${DEI_DISCOVERY_VALID}" = 1 ] || return 1
+    if [ "${DEI_NORMALIZE}" = true ]; then
+        case "${DEI_RULE}" in native | fixed | legacy836-keep-allow-drop) ;; *) return 1 ;; esac
+    fi
+    printf '%s' "${DEI_GEM_DETAILS}" | awk -F'|' -v target="${DEI_ENCRYPTION}" '
+        NF != 6 || $6 != target {bad=1}
+        END {exit !(NR && !bad)}'
 }
 
 dei_revalidate_rule() {

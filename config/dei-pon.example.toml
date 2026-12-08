@@ -18,8 +18,12 @@ encryption_key_ring = 3
 normalize_vlan = true
 
 [watcher]
+# Check the selected service when the firmware reports a provisioning change.
 enabled = true
-interval_seconds = 10 # 5..300
+# During a prolonged provisioning outage the retry delay doubles up to 300 s.
+interval_seconds = 10 # Initial and recovery check interval in seconds (5..300).
+# Periodically check a healthy service for silent VLAN or encryption changes.
+healthy_interval_seconds = 600 # Seconds between healthy checks (60..3600).
 
 [library_patch]
 # Binary patching is disabled unless you explicitly opt in here.

@@ -91,6 +91,7 @@ dei_config_load() {
         field("internet.normalize_vlan","boolean","true")
         field("watcher.enabled","boolean","true")
         field("watcher.interval_seconds","integer","10")
+        field("watcher.healthy_interval_seconds","integer","600")
         field("library_patch.enabled","boolean","false")
         field("library_patch.policy","string","auto")
         field("onu.serial","string","")
@@ -160,6 +161,7 @@ dei_config_load() {
         if(values["internet.vlan"]!="835" && values["internet.vlan"]!="836") fail("internet.vlan must be 835 or 836")
         if(values["internet.encryption_key_ring"]!="1" && values["internet.encryption_key_ring"]!="3") fail("internet.encryption_key_ring must be 1 or 3")
         if(values["watcher.interval_seconds"]+0<5 || values["watcher.interval_seconds"]+0>300) fail("watcher.interval_seconds must be 5..300")
+        if(values["watcher.healthy_interval_seconds"]+0<60 || values["watcher.healthy_interval_seconds"]+0>3600) fail("watcher.healthy_interval_seconds must be 60..3600")
         if(values["management.failsafe_delay"]+0>300) fail("management.failsafe_delay must be 0..300")
         if(values["management_recovery.enabled"]=="true" && values["watcher.enabled"]!="true") fail("management_recovery.enabled requires watcher.enabled = true")
         if(values["library_patch.policy"]!="auto" && values["library_patch.policy"]!="never") fail("library_patch.policy must be auto or never")
@@ -188,7 +190,9 @@ dei_config_load() {
         return 1
     }
     # A fixed dispatch assigns only schema fields. Values are never shell code.
-    while IFS="$(printf '\t')" read -r dei_cfg_key dei_cfg_value; do
+    # Compute the field separator once per parse, outside the per-field loop.
+    dei_cfg_tab=$(printf '\t')
+    while IFS="${dei_cfg_tab}" read -r dei_cfg_key dei_cfg_value; do
         # The CFG_* assignments are the public results read by the caller.
         # shellcheck disable=SC2034
         case "${dei_cfg_key}" in
@@ -198,6 +202,7 @@ dei_config_load() {
             internet.normalize_vlan) CFG_INTERNET_NORMALIZE_VLAN=${dei_cfg_value} ;;
             watcher.enabled) CFG_WATCHER_ENABLED=${dei_cfg_value} ;;
             watcher.interval_seconds) CFG_WATCHER_INTERVAL_SECONDS=${dei_cfg_value} ;;
+            watcher.healthy_interval_seconds) CFG_WATCHER_HEALTHY_INTERVAL_SECONDS=${dei_cfg_value} ;;
             library_patch.enabled) CFG_LIBRARY_PATCH_ENABLED=${dei_cfg_value} ;;
             library_patch.policy) CFG_LIBRARY_PATCH_POLICY=${dei_cfg_value} ;;
             onu.serial) CFG_ONU_SERIAL=${dei_cfg_value} ;;

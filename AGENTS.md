@@ -73,10 +73,15 @@ Repair only the selected service. Preserve native passthrough rules and unrelate
 services. Multi-rule normalization must recover safely from partial application.
 Treat key-error counters as cumulative and verify changes using counter deltas.
 
-Coordinate the firmware hook, installer, and watcher with their existing locks.
-Keep one watcher active across upgrades. Defer runtime writes until provisioning
-is stable and refuse them while firmware failsafe exists. Never kill or apply a
-timeout to `omci_pipe.sh`; it owns firmware locks that can otherwise remain held.
+Coordinate the firmware hook, installer, and event worker with their existing
+locks. Coalesce overlapping notifications and back off during prolonged
+registration or provisioning outages. Resume normal discovery on recovery
+and require fresh matching observations before repair. Recheck healthy service
+infrequently to catch silent VLAN or encryption drift. Keep the optional
+management-port observation window bounded. Defer runtime writes until
+provisioning is stable and refuse them while firmware failsafe exists. Never
+kill or apply a timeout to `omci_pipe.sh`, which owns firmware locks that can
+otherwise remain held.
 
 Never restart `omcid`, reboot automatically, or modify a live library mapping in
 place. Setup must report required maintenance phases and leave the reboot to the
