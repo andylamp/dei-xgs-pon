@@ -49,8 +49,8 @@ class InstallerBinaryTests(unittest.TestCase):
         }
         stock = self.fixture.root / "synthetic-stock.bin"
         stock.write_bytes(binary_support.STOCK_BYTES)
-        self.helper.env["DEI835_MODULE_ROOT"] = str(self.module)
-        self.helper.env["LIBPATCH_STOCK_FIXTURE"] = str(stock)
+        self.helper.env["DEI_PON_MODULE_ROOT"] = str(self.module)
+        self.helper.env["DEI_TEST_STOCK_FIXTURE"] = str(stock)
 
     def tearDown(self) -> None:
         """Remove the temporary files created for this test."""

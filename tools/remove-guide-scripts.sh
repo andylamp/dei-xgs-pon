@@ -22,7 +22,7 @@ case "$#:${1:-}" in
         ;;
 esac
 
-root=${DEI835_MODULE_ROOT:-}
+root=${DEI_PON_MODULE_ROOT:-${DEI835_MODULE_ROOT:-}}
 config_dir="${root}/ptconf/8311"
 lock="${root}/tmp/8311-fix-vlans.lock"
 files='vlan_fixes_hook.sh keyring.sh status.sh'
@@ -54,7 +54,7 @@ preflight() {
         count=$((count + 1))
     done
     if [ "${count}" -gt 0 ]; then
-        for name in dei-835-lib.sh dei-config.sh; do
+        for name in dei-pon-lib.sh dei-835-lib.sh dei-config.sh; do
             if exists "${config_dir}/${name}"; then die "Mixed installation (${name} present); review before cleanup"; fi
         done
     fi

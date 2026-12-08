@@ -67,14 +67,14 @@ import time
 
 name = Path(sys.argv[0]).name
 args = sys.argv[1:]
-state_path = Path(os.environ["LIBPATCH_MOCK_STATE"])
+state_path = Path(os.environ["DEI_TEST_MOCK_STATE"])
 state = json.loads(state_path.read_text())
 state.setdefault("calls", []).append([name, *args])
 output = ""
 code = 0
 try:
     if name == "md5sum":
-        stock = Path(os.environ["LIBPATCH_STOCK_FIXTURE"]).read_bytes()
+        stock = Path(os.environ["DEI_TEST_STOCK_FIXTURE"]).read_bytes()
         patched = stock[:236395] + b"\xfb" + stock[236396:]
         for name_arg in args:
             if name_arg == "--":
@@ -90,7 +90,7 @@ try:
             else:
                 digest = hashlib.md5(data).hexdigest()
             output += digest + "  " + name_arg + "\n"
-            if state.get("fail_staged_hash") and Path(name_arg).name.startswith(".dei835-libponnet."):
+            if state.get("fail_staged_hash") and Path(name_arg).name.startswith(".dei-pon-libponnet."):
                 code = 1
     elif name == "fw_printenv":
         assert len(args) == 2 and args[0] == "-n", args
@@ -98,12 +98,6 @@ try:
             output = str(state["fwenv"][args[1]]) + "\n"
             if args[1] == state.get("fail_env_read"):
                 code = 1
-        else:
-            code = 1
-    elif name == "pidof":
-        assert args == ["omcid"], args
-        if state.get("omcid_running"):
-            output = "1234\n"
         else:
             code = 1
     elif name == "pon":
@@ -137,7 +131,7 @@ class LibponnetTests(unittest.TestCase):
 
     def setUp(self) -> None:
         """Create isolated module files and replace device commands with controlled fakes."""
-        self.temporary = tempfile.TemporaryDirectory(prefix="dei835-libpatch-test-")
+        self.temporary = tempfile.TemporaryDirectory(prefix="dei-pon-libpatch-test-")
         self.root = Path(self.temporary.name)
         self.module = self.root / "module"
         self.conf = self.module / "ptconf" / "8311"
@@ -170,7 +164,7 @@ class LibponnetTests(unittest.TestCase):
         program = self.bin / "mock_libpatch.py"
         program.write_text(MOCK_PROGRAM)
         program.chmod(0o755)
-        for name in ("md5sum", "fw_printenv", "pidof", "pon"):
+        for name in ("md5sum", "fw_printenv", "pon"):
             (self.bin / name).symlink_to(program)
         self.pon_program = self.module / "usr/bin/pon"
         self.pon_program.parent.mkdir(parents=True)
@@ -183,12 +177,12 @@ class LibponnetTests(unittest.TestCase):
                 str(self.bin),
                 os.environ.get("PATH", "/usr/bin:/bin"),
             )),
-            "DEI835_MODULE_ROOT": str(self.module),
-            "DEI835_CONF_DIR": str(self.conf),
-            "LIBPATCH_TEST_RUN": str(self.run_dir),
-            "LIBPATCH_MOCK_BIN": str(self.bin),
-            "LIBPATCH_MOCK_STATE": str(self.state_path),
-            "LIBPATCH_STOCK_FIXTURE": str(self.fixture_path),
+            "DEI_PON_MODULE_ROOT": str(self.module),
+            "DEI_PON_CONF_DIR": str(self.conf),
+            "DEI_PON_RUN_DIR": str(self.run_dir),
+            "DEI_TEST_MOCK_BIN": str(self.bin),
+            "DEI_TEST_MOCK_STATE": str(self.state_path),
+            "DEI_TEST_STOCK_FIXTURE": str(self.fixture_path),
             "CFG_LIBRARY_PATCH_ENABLED": "true",
             "CFG_LIBRARY_PATCH_POLICY": "auto",
         }
@@ -212,9 +206,9 @@ class LibponnetTests(unittest.TestCase):
 
         """
         self.state_path.write_text(json.dumps(self.state))
-        pon_definition = 'pon() { "$LIBPATCH_MOCK_BIN/pon" "$@"; }\n' if mock_pon else ""
+        pon_definition = 'pon() { "$DEI_TEST_MOCK_BIN/pon" "$@"; }\n' if mock_pon else ""
         lock_definition = (
-            'exec 7>"$LIBPATCH_MOCK_STATE.fd7" 8>"$LIBPATCH_MOCK_STATE.fd8" 9>"$LIBPATCH_MOCK_STATE.fd9"\n'
+            'exec 7>"$DEI_TEST_MOCK_STATE.fd7" 8>"$DEI_TEST_MOCK_STATE.fd8" 9>"$DEI_TEST_MOCK_STATE.fd9"\n'
             if lock_fds
             else ""
         )
@@ -222,12 +216,11 @@ class LibponnetTests(unittest.TestCase):
             pon_definition
             + lock_definition
             + r"""
-md5sum() { "$LIBPATCH_MOCK_BIN/md5sum" "$@"; }
-fw_printenv() { "$LIBPATCH_MOCK_BIN/fw_printenv" "$@"; }
-pidof() { "$LIBPATCH_MOCK_BIN/pidof" "$@"; }
+md5sum() { "$DEI_TEST_MOCK_BIN/md5sum" "$@"; }
+fw_printenv() { "$DEI_TEST_MOCK_BIN/fw_printenv" "$@"; }
 . "${1%/*}/checksums.sh" || exit 91
-D=$DEI835_CONF_DIR
-R=$LIBPATCH_TEST_RUN
+D=$DEI_PON_CONF_DIR
+R=$DEI_PON_RUN_DIR
 . "$1" || exit 91
 "$2"
 result=$?
@@ -268,7 +261,7 @@ exit "$result"
         self.assertEqual(before, self.library.read_bytes())
         self.assertFalse(self.backup.exists())
         self.assertFalse(self.owner.exists())
-        self.assertEqual([], list(self.library.parent.glob(".dei835-libponnet.*")))
+        self.assertEqual([], list(self.library.parent.glob(".dei-pon-libponnet.*")))
 
     def write_log(self, contents: str, *, relative: str = "tmp/omcid.log") -> Path:
         """Create a supported log fixture beneath the isolated module root.
@@ -704,7 +697,7 @@ exit "$result"
     def test_slow_pon_command_times_out_without_holding_assessment_forever(self) -> None:
         """Bound a slow vendor status read without applying a timeout to OMCI commands."""
         self.state["pon_delay"] = 2
-        self.env["DEI835_PON_TIMEOUT_SECONDS"] = "1"
+        self.env["DEI_PON_TIMEOUT_SECONDS"] = "1"
         result = self.invoke()
         self.assert_success(result)
         self.assertTrue(self.state_path.with_name("pon-started").exists())
@@ -722,7 +715,7 @@ exit "$result"
         """Reject overrides that could disable or corrupt the bounded PON read."""
         for timeout in ("0", "-1", "0.1", "31", "invalid"):
             with self.subTest(timeout=timeout):
-                self.env["DEI835_PON_TIMEOUT_SECONDS"] = timeout
+                self.env["DEI_PON_TIMEOUT_SECONDS"] = timeout
                 result = self.invoke()
                 self.assert_success(result)
                 self.assertIn("TEST_CONTEXT=unavailable", result.stdout)
@@ -763,7 +756,7 @@ exit "$result"
         self.assertEqual([OFFSET], differing)
         self.assertTrue(self.failsafe.exists())
         self.assertTrue((self.run_dir / "stop").exists())
-        self.assertEqual([], list(self.library.parent.glob(".dei835-libponnet.*")))
+        self.assertEqual([], list(self.library.parent.glob(".dei-pon-libponnet.*")))
 
     def test_patch_is_idempotent_and_does_not_replace_verified_backup(self) -> None:
         """Verify that patch is idempotent and does not replace verified backup."""

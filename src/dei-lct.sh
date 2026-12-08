@@ -16,11 +16,11 @@ DEI_LCT_RESCAN_SECONDS=300
 DEI_LCT_MAX_ATTEMPTS=3
 # The shared library supplies the interface directory, logging, configuration
 # and the module-command resolver. Refuse to load without it.
-: "${DEI_NET:?load dei-835-lib.sh before dei-lct.sh}"
+: "${DEI_NET:?load dei-pon-lib.sh before dei-lct.sh}"
 
 dei_lct_prepare() {
     DEI_LCT_ERROR=
-    dei_lct_timeout=${DEI835_SWITCH_TIMEOUT_SECONDS:-10}
+    dei_lct_timeout=${DEI_PON_SWITCH_TIMEOUT_SECONDS:-${DEI835_SWITCH_TIMEOUT_SECONDS:-10}}
     case "${dei_lct_timeout}" in
         [1-9] | [12][0-9] | 30) ;;
         *)
@@ -36,8 +36,7 @@ dei_lct_prepare() {
 }
 
 dei_lct_failsafe() {
-    dei_lct_marker="${DEI835_MODULE_ROOT:-}/ptconf/.failsafe"
-    [ -e "${dei_lct_marker}" ] || [ -L "${dei_lct_marker}" ]
+    [ -e "${DEI_FAILSAFE:?}" ] || [ -L "${DEI_FAILSAFE}" ]
 }
 
 # Print one line per requested bridge port: "<id> ok <record>", "<id> absent",

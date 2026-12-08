@@ -1,7 +1,7 @@
 #!/bin/sh
 # DEI selected-service repair: inspect without modifying device configuration.
 DEI_DIR=${DEI_PON_CONF_DIR:-${DEI835_CONF_DIR:-/ptconf/8311}}
-. "${DEI_DIR}/dei-835-lib.sh" || exit 1
+. "${DEI_DIR}/dei-pon-lib.sh" || exit 1
 dei_status_result=0
 dei_read_pon psg || {
     echo 'PON status unavailable: the bounded command failed.' >&2
@@ -37,12 +37,12 @@ case "${dei_pid}" in
         echo "Event worker: running (PID ${dei_pid})"
     else echo "Event worker: not running (stale PID file)"; fi ;;
 esac
-if [ -L "${DEI_DIR}/dei835.log" ] || { [ -e "${DEI_DIR}/dei835.log" ] && [ ! -f "${DEI_DIR}/dei835.log" ]; }; then
+if [ -L "${DEI_LOG_FILE}" ] || { [ -e "${DEI_LOG_FILE}" ] && [ ! -f "${DEI_LOG_FILE}" ]; }; then
     echo 'Runtime log is not a regular managed file; contents were not displayed.'
     dei_status_result=1
-elif [ -f "${DEI_DIR}/dei835.log" ]; then
-    echo "Runtime repair log: ${DEI_DIR}/dei835.log"
-    tail -n 12 "${DEI_DIR}/dei835.log"
+elif [ -f "${DEI_LOG_FILE}" ]; then
+    echo "Runtime repair log: ${DEI_LOG_FILE}"
+    tail -n 12 "${DEI_LOG_FILE}"
 fi
 if [ -L "${DEI_DIR}/install.log" ] || { [ -e "${DEI_DIR}/install.log" ] && [ ! -f "${DEI_DIR}/install.log" ]; }; then
     echo 'Installation log is not a regular managed file; contents were not displayed.'

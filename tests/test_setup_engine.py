@@ -4,7 +4,6 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import subprocess
 import tempfile
 import unittest
@@ -26,17 +25,17 @@ for _i in range(8):
     DEI = DEI.replace(f" 0x0101000{_i} ", f" 0x0205000{_i} ")
 MOCK = r"""#!/usr/bin/env python3
 import hashlib,json,os,pathlib,sys
-root=pathlib.Path(os.environ['FAKE_ROOT']); name=pathlib.Path(sys.argv[0]).name
+root=pathlib.Path(os.environ['DEI_PON_MODULE_ROOT']); name=pathlib.Path(sys.argv[0]).name
 db=root/'env.json'; env=json.loads(db.read_text())
 if name=='fw_printenv':
     key=sys.argv[-1]
     if key not in env:
         print(f'## Error: "{key}" not defined', file=sys.stderr)
         sys.exit(1)
-    print(env[key]); sys.exit(1 if os.environ.get('FAIL_READ')==key else 0)
+    print(env[key]); sys.exit(1 if os.environ.get('DEI_TEST_FAIL_READ')==key else 0)
 if name=='fw_setenv':
     key=sys.argv[1]
-    if os.environ.get('FAIL_WRITE')==key: sys.exit(0)
+    if os.environ.get('DEI_TEST_FAIL_WRITE')==key: sys.exit(0)
     if len(sys.argv)>2: env[key]=sys.argv[2]
     else: env.pop(key,None)
     db.write_text(json.dumps(env))
@@ -163,10 +162,10 @@ class SetupTests(unittest.TestCase):
 
         """
         script = f"""set -u
-D="$FAKE_ROOT/ptconf/8311"
-R="$FAKE_ROOT/tmp/dei835"
+D="$DEI_PON_MODULE_ROOT/ptconf/8311"
+R="$DEI_PON_MODULE_ROOT/tmp/dei835"
 # Standalone BusyBox ash may select its applet before the mock PATH entry.
-md5sum() {{ "$FAKE_ROOT/bin/md5sum" "$@"; }}
+md5sum() {{ "$DEI_PON_MODULE_ROOT/bin/md5sum" "$@"; }}
 . "{SOURCE / "checksums.sh"}"
 . "{SOURCE / "libponnet-patch.sh"}"
 . "{SOURCE / "setup-engine.sh"}"
@@ -176,13 +175,10 @@ printf 'FLAGS reboot=%s maintenance=%s config=%s patch=%s\\n' "$SETUP_REBOOT_REQ
 """
         e = dict(os.environ, **self.config, **env)
         e.update(
-            FAKE_ROOT=str(self.root),
-            DEI835_MODULE_ROOT=str(self.root),
+            DEI_PON_MODULE_ROOT=str(self.root),
             PATH=str(self.root / "bin") + os.pathsep + os.environ["PATH"],
         )
-        shell_override = os.environ.get("SETUP_TEST_SHELL")
-        shell = shlex.split(shell_override) if shell_override else [BUSYBOX, "ash"]
-        return subprocess.run([*shell, "-c", script], text=True, capture_output=True, env=e, check=False)
+        return subprocess.run([BUSYBOX, "ash", "-c", script], text=True, capture_output=True, env=e, check=False)
 
     def fresh(self, *, serial: bool = True) -> None:
         """Reset the fixture to a stock library and a fresh DEI setup request.
@@ -341,7 +337,7 @@ printf 'FLAGS reboot=%s maintenance=%s config=%s patch=%s\\n' "$SETUP_REBOOT_REQ
         self.assertEqual(self.run_engine().returncode, 0)
         self.second_boot()
         r = self.run_engine(
-            extra='printf "patched library" > "$FAKE_ROOT/usr/lib/libponnet.so.0.0.0"\nsetup_finish || exit $?'
+            extra='printf "patched library" > "$DEI_PON_MODULE_ROOT/usr/lib/libponnet.so.0.0.0"\nsetup_finish || exit $?'
         )
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertFalse((self.root / "ptconf/.failsafe").exists())
@@ -354,7 +350,7 @@ printf 'FLAGS reboot=%s maintenance=%s config=%s patch=%s\\n' "$SETUP_REBOOT_REQ
         self.assertEqual(self.run_engine().returncode, 0)
         self.second_boot()
         r = self.run_engine(
-            extra='printf "patched library" > "$FAKE_ROOT/usr/lib/libponnet.so.0.0.0"\nsetup_finish || exit $?'
+            extra='printf "patched library" > "$DEI_PON_MODULE_ROOT/usr/lib/libponnet.so.0.0.0"\nsetup_finish || exit $?'
         )
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue((self.root / "ptconf/.failsafe").exists())
@@ -565,7 +561,7 @@ printf 'FLAGS reboot=%s maintenance=%s config=%s patch=%s\\n' "$SETUP_REBOOT_REQ
     def test_failed_fw_readback_does_not_print_value(self) -> None:
         """Verify that failed firmware readback does not print value."""
         self.config["CFG_MANAGEMENT_IP_ADDRESS"] = "203.0.113.77"
-        r = self.run_engine(FAIL_WRITE="8311_ipaddr")
+        r = self.run_engine(DEI_TEST_FAIL_WRITE="8311_ipaddr")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("Readback failed", r.stderr)
         self.assertNotIn("203.0.113.77", r.stderr)
@@ -574,7 +570,7 @@ printf 'FLAGS reboot=%s maintenance=%s config=%s patch=%s\\n' "$SETUP_REBOOT_REQ
         """Require a successful firmware read after a write, even when stdout matches."""
         self.assertEqual(0, self.run_engine().returncode)
         self.config["CFG_MANAGEMENT_IP_ADDRESS"] = "203.0.113.77"
-        result = self.run_engine(FAIL_READ="8311_ipaddr")
+        result = self.run_engine(DEI_TEST_FAIL_READ="8311_ipaddr")
         self.assertEqual(self.current_env()["8311_ipaddr"], "203.0.113.77")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Readback failed for 8311_ipaddr", result.stderr)
@@ -583,7 +579,7 @@ printf 'FLAGS reboot=%s maintenance=%s config=%s patch=%s\\n' "$SETUP_REBOOT_REQ
     def test_backup_rejects_read_failure_before_environment_writes(self) -> None:
         """Preserve an unreadable original rather than recording a false absence."""
         self.config["CFG_MANAGEMENT_IP_ADDRESS"] = "203.0.113.77"
-        result = self.run_engine(FAIL_READ="8311_ipaddr")
+        result = self.run_engine(DEI_TEST_FAIL_READ="8311_ipaddr")
         self.assertNotEqual(0, result.returncode)
         self.assertIn("Cannot capture the original state of 8311_ipaddr", result.stderr)
         self.assertEqual(self.env_values, self.current_env())
@@ -592,7 +588,7 @@ printf 'FLAGS reboot=%s maintenance=%s config=%s patch=%s\\n' "$SETUP_REBOOT_REQ
     def test_inherited_serial_discards_output_from_failed_firmware_read(self) -> None:
         """Require a valid successful serial read when no override is configured."""
         before = self.snapshot()
-        result = self.run_engine("setup_check", FAIL_READ="8311_gpon_sn")
+        result = self.run_engine("setup_check", DEI_TEST_FAIL_READ="8311_gpon_sn")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("no valid existing serial", result.stderr)
         self.assertEqual(before, self.snapshot())
@@ -662,7 +658,7 @@ setup_apply"""
         self.assertEqual(self.run_engine().returncode, 0)
         self.second_boot()
         r = self.run_engine(
-            extra='printf "patched library" > "$FAKE_ROOT/usr/lib/libponnet.so.0.0.0"\nprintf "user replacement" > "$FAKE_ROOT/ptconf/.failsafe"\nsetup_finish || exit $?'
+            extra='printf "patched library" > "$DEI_PON_MODULE_ROOT/usr/lib/libponnet.so.0.0.0"\nprintf "user replacement" > "$DEI_PON_MODULE_ROOT/ptconf/.failsafe"\nsetup_finish || exit $?'
         )
         self.assertNotEqual(r.returncode, 0)
         self.assertEqual((self.root / "ptconf/.failsafe").read_text(), "user replacement")
@@ -736,7 +732,7 @@ setup_apply"""
         self.assertEqual(self.run_engine().returncode, 0)
         self.second_boot()
         result = self.run_engine(
-            extra='printf "patched library" > "$FAKE_ROOT/usr/lib/libponnet.so.0.0.0"\nsetup_finish || exit $?'
+            extra='printf "patched library" > "$DEI_PON_MODULE_ROOT/usr/lib/libponnet.so.0.0.0"\nsetup_finish || exit $?'
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.put("proc/sys/kernel/random/boot_id", "boot-three\n")

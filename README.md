@@ -23,7 +23,7 @@ incorrect upstream VLAN 835-to-836 rewrite was corrected.
 
 On one WAS-110-compatible module running firmware v2.8.3, a direct upgrade
 from the previous watcher preserved the saved VLAN 835 configuration. The
-module stayed in O5 and carried traffic throughout. In paired one-minute
+module stayed in O5 and carried traffic throughout the upgrade. In paired one-minute
 samples, the watcher and its helpers used 24.08% of one CPU before the upgrade
 and 0.05% during the new worker's wait between healthy checks.
 
@@ -139,7 +139,7 @@ atomic with the OLT's provisioning activity.
 rotates around 128 KiB into `install.log.old`. It contains no raw configuration or
 unfiltered OMCI log contents.
 
-A one-shot runtime repair records its discovered GEMs in `dei835.log` even when
+A one-shot runtime repair records its discovered GEMs in `dei-pon.log` even when
 all settings already match. The watcher records complete snapshots when stable
 mappings appear or change, and reports changed blocked-discovery details. It does
 not write an identical full discovery report on every unchanged poll. Runtime
@@ -792,7 +792,7 @@ ssh root@"$module_host" 'tail -n 40 /ptconf/8311/install.log'
 ```
 
 Confirm that the report identifies the intended VLAN, mapper, and current GEMs.
-The live service report and the last entries in `dei835.log` show the current
+The live service report and the last entries in `dei-pon.log` show the current
 mapping and recent observations. A running worker can spend several minutes
 asleep between healthy checks or prolonged-outage probes.
 Compare key-error counter increases while traffic flows rather than expecting
@@ -901,7 +901,7 @@ Inspect the current service on the module:
 
 ```sh
 sh /ptconf/8311/status.sh
-tail -n 40 /ptconf/8311/dei835.log
+tail -n 40 /ptconf/8311/dei-pon.log
 tail -n 40 /ptconf/8311/install.log
 ```
 
@@ -928,9 +928,29 @@ The firmware hook reads `[internet].vlan` from the saved
 `/ptconf/8311/dei-pon.toml`. The same hook handles VLAN 835 and VLAN 836. To
 select another TOML for an invocation, set `DEI_PON_CONFIG_PATH`. An explicit
 `--config PATH` takes precedence on installer commands that accept it.
-The older `DEI835_CONFIG_PATH` is accepted when the new variable is unset.
-An explicitly selected empty or missing path is an error. Existing `dei835`
-log and lock paths are shared across both VLANs and across upgrades.
+An explicitly empty or missing configuration path is an error.
+
+The installer publishes the shared `dei-pon-lib.sh` on both VLANs. When
+upgrading an existing installation, it verifies the previous
+`dei-835-lib.sh` before retiring it. New worker messages go to
+`dei-pon.log`. Earlier `dei835.log` and `dei835.log.old` files remain
+available for historical review.
+
+Project environment overrides use the `DEI_PON_` prefix. Normal installations
+select the service VLAN and polling intervals in TOML.
+
+| Overrides | Purpose |
+| --- | --- |
+| `DEI_PON_CONFIG_PATH`, `DEI_PON_CONF_DIR` | Select the TOML or the installed configuration and scripts directory. |
+| `DEI_PON_RUN_DIR`, `DEI_PON_FIRMWARE_LOCK` | Select the worker state directory or firmware lock. The default worker directory `/tmp/dei835` coordinates with workers from older releases during upgrades. |
+| `DEI_PON_MODULE_ROOT`, `DEI_PON_NET_DIR` | Select the module filesystem root or network-interface inventory for isolated runs. |
+| `DEI_PON_TIMEOUT_SECONDS`, `DEI_PON_SWITCH_TIMEOUT_SECONDS` | Bound reads of PON state and counters, or calls to the switch utility. |
+| `DEI_PON_SETTLE_SECONDS`, `DEI_PON_MAX_PASSES`, `DEI_PON_SKIP_START` | Override the one-shot settling delay, limit worker observations or suppress worker startup in simulations. |
+
+Older `DEI835_*` runtime overrides are accepted as compatibility inputs.
+The canonical name takes precedence when nonempty. For `DEI_PON_CONFIG_PATH`,
+even an explicitly empty canonical value takes precedence and fails validation.
+
 Key-error counters are cumulative: compare increases while traffic flows rather
 than requiring an old nonzero count to become zero.
 
@@ -1012,7 +1032,7 @@ restores the port only when all of these hold:
 
 **The write.** The watcher sends the guide's restore command to the discovered
 port: bridge 0, a CPU-only map `0x1`, and egress extended VLAN handling off. It
-reads the port back and logs the outcome in `dei835.log`. After three writes
+reads the port back and logs the outcome in `dei-pon.log`. After three writes
 that fail or have no effect, it stops retrying until the port's state changes.
 A table scan that cannot identify the port is repeated at most every five
 minutes.

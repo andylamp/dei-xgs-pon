@@ -12,7 +12,7 @@ from typing import cast
 import test_persistence as support
 from paths import BUSYBOX, DIST, FIXTURES
 
-RUNTIME = ("dei-config.sh", "dei-835-lib.sh", "dei-lct.sh", "keyring.sh", "status.sh", "vlan_fixes_hook.sh")
+RUNTIME = ("dei-config.sh", "dei-pon-lib.sh", "dei-lct.sh", "keyring.sh", "status.sh", "vlan_fixes_hook.sh")
 
 
 @unittest.skipUnless(BUSYBOX, "BusyBox is required to exercise the target shell")
@@ -63,7 +63,7 @@ class InstallerTests(unittest.TestCase):
         )
         hash_mock.chmod(0o755)
         self.proxies = "\n".join(
-            f'{name}() {{ "$DEI835_MOCK_BIN/{name}" "$@"; }}'
+            f'{name}() {{ "$DEI_TEST_MOCK_BIN/{name}" "$@"; }}'
             for name in ("ip", "tc", "pon", "sleep", "fw_printenv", "md5sum", "sh")
         )
         launcher = self.fixture.bin / "launch-ash"
@@ -72,15 +72,15 @@ class InstallerTests(unittest.TestCase):
         wrapper.write_text(
             "#!/bin/sh\n"
             'if [ "$1" = -n ]; then exec "$DEI_TEST_BUSYBOX" ash "$@"; fi\n'
-            'exec "$DEI_TEST_BUSYBOX" ash "$DEI835_MOCK_BIN/launch-ash" "$@"\n'
+            'exec "$DEI_TEST_BUSYBOX" ash "$DEI_TEST_MOCK_BIN/launch-ash" "$@"\n'
         )
         wrapper.chmod(0o755)
         self.env = {
             **self.fixture.env,
             "PATH": f"{module_bin}:{self.fixture.env['PATH']}",
-            "DEI835_FIRMWARE_LOCK": str(self.fixture.root / "firmware.lock"),
-            "DEI835_SKIP_START": "1",
-            "DEI835_MODULE_ROOT": str(self.module),
+            "DEI_PON_FIRMWARE_LOCK": str(self.fixture.root / "firmware.lock"),
+            "DEI_PON_SKIP_START": "1",
+            "DEI_PON_MODULE_ROOT": str(self.module),
             "DEI_PON_CONFIG_PATH": str(self.config),
             "DEI_TEST_BUSYBOX": BUSYBOX,
             "DEI_TEST_HELPERS": str(Path(__file__).resolve().parent),
@@ -145,7 +145,7 @@ class InstallerTests(unittest.TestCase):
         self.success(self.invoke("check"))
         self.assert_runtime_absent()
         self.assertFalse((self.conf / "dei835-originals").exists())
-        self.assertFalse((self.conf / "dei-835-lib.sh").exists())
+        self.assertFalse((self.conf / "dei-pon-lib.sh").exists())
         self.assertFalse((self.conf / "install.log").exists())
 
     def test_clean_install_is_idempotent_and_rollback_removes_runtime(self) -> None:
@@ -210,7 +210,7 @@ class InstallerTests(unittest.TestCase):
 
     def test_partial_project_install_finishes_from_known_payloads(self) -> None:
         """Complete a partial installation with recognized project files."""
-        for name in ("dei-835-lib.sh", "keyring.sh"):
+        for name in ("dei-pon-lib.sh", "keyring.sh"):
             shutil.copyfile(support.SOURCE / name, self.conf / name)
         self.success(self.invoke("install"))
         self.assertEqual(
@@ -357,7 +357,7 @@ class InstallerTests(unittest.TestCase):
         self.proxies += (
             "\ncp() {\n"
             "    for copy_arg; do copy_last=$copy_arg; done\n"
-            '    case "$copy_last" in "$DEI835_CONF_DIR"/.dei-pon-stage.*) return 1;; esac\n'
+            '    case "$copy_last" in "$DEI_PON_CONF_DIR"/.dei-pon-stage.*) return 1;; esac\n'
             '    "$DEI_TEST_BUSYBOX" cp "$@"\n'
             "}\n"
         )

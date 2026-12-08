@@ -1,7 +1,7 @@
 #!/bin/sh
 # Optional, exact-build UNI-0x0205 compatibility patch. Sourced by installer.
 # A configured MIB is not proof of the currently loaded configuration.
-LP_ROOT=${DEI835_MODULE_ROOT:-}
+LP_ROOT=${DEI_PON_MODULE_ROOT:-${DEI835_MODULE_ROOT:-}}
 LP_LIB="${LP_ROOT}/usr/lib/libponnet.so.0.0.0"
 LP_STOCK=5326f83e22a18929b830adfb82cfc483
 LP_PATCHED=5ddb892fbf0b648479f605d9fddda50c
@@ -205,7 +205,7 @@ lp_pon_context() {
     LP_PON_CURRENT=unavailable
     LP_PON_PREVIOUS=unavailable
     LP_PON_TIME_CURR=unavailable
-    lp_pon_timeout=${DEI835_PON_TIMEOUT_SECONDS:-5}
+    lp_pon_timeout=${DEI_PON_TIMEOUT_SECONDS:-${DEI835_PON_TIMEOUT_SECONDS:-5}}
     case "${lp_pon_timeout}" in [1-9] | [12][0-9] | 30) ;; *) return 0 ;; esac
     command -v timeout >/dev/null 2>&1 && lp_find_pon_command || return 0
     # Bound this read-only vendor command, never the lock-owning omci_pipe.sh.
@@ -442,7 +442,7 @@ lp_patch() {
     }; done
     lp_patch_opted_in || return 1
     lp_lock_worker || return 1
-    lp_stage=$(mktemp "${LP_LIB%/*}/.dei835-libponnet.XXXXXX") || {
+    lp_stage=$(mktemp "${LP_LIB%/*}/.dei-pon-libponnet.XXXXXX") || {
         lp_unlock_worker
         return 1
     }
@@ -465,7 +465,7 @@ lp_patch() {
         return 1
     fi
     if [ ! -e "${LP_BACKUP}" ]; then
-        lp_saved=$(mktemp "${D}/.dei835-libponnet-stock.XXXXXX") || {
+        lp_saved=$(mktemp "${D}/.dei-pon-libponnet-stock.XXXXXX") || {
             rm -f "${lp_stage}"
             lp_unlock_worker
             return 1
@@ -484,7 +484,7 @@ lp_patch() {
         lp_unlock_worker
         return 1
     fi
-    lp_owner_tmp=$(mktemp "${D}/.dei835-libponnet-owner.XXXXXX") || {
+    lp_owner_tmp=$(mktemp "${D}/.dei-pon-libponnet-owner.XXXXXX") || {
         rm -f "${lp_stage}"
         lp_unlock_worker
         return 1
@@ -534,7 +534,7 @@ lp_restore() {
         return 1
     }
     lp_lock_worker || return 1
-    lp_stage=$(mktemp "${LP_LIB%/*}/.dei835-libponnet.XXXXXX") || {
+    lp_stage=$(mktemp "${LP_LIB%/*}/.dei-pon-libponnet.XXXXXX") || {
         lp_unlock_worker
         return 1
     }

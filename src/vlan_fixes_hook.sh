@@ -3,7 +3,7 @@
 # No installation-specific switch_cli writes and no legacy lctfix helper.
 (
     exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-
-    . "${DEI_PON_CONF_DIR:-/ptconf/8311}/dei-835-lib.sh" || exit 1
+    . "${DEI_PON_CONF_DIR:-${DEI835_CONF_DIR:-/ptconf/8311}}/dei-pon-lib.sh" || exit 1
     dei_select_config_path
     if [ -z "${dei_config_path}" ] || [ ! -f "${dei_config_path}" ] || [ ! -r "${dei_config_path}" ]; then
         echo 'Firmware hook: selected TOML is missing or unreadable.' >&2

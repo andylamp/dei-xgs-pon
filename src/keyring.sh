@@ -2,7 +2,7 @@
 # DEI selected-service repair. Firmware events interrupt slow monitoring.
 # Optional management-port recovery runs only in the watcher, after explicit opt-in.
 DEI_DIR=${DEI_PON_CONF_DIR:-${DEI835_CONF_DIR:-/ptconf/8311}}
-. "${DEI_DIR}/dei-835-lib.sh" || exit 1
+. "${DEI_DIR}/dei-pon-lib.sh" || exit 1
 case "${1:---watch}" in
     --check | --once | --watch) DEI_MODE=${1:---watch} ;;
     *)
@@ -24,7 +24,7 @@ if [ "${DEI_MODE}" != --watch ]; then
         exit 1
     }
     DEI_FIRST=${DEI_SIGNATURE}
-    sleep "${DEI835_SETTLE_SECONDS:-1}"
+    sleep "${DEI_PON_SETTLE_SECONDS:-${DEI835_SETTLE_SECONDS:-1}}"
     dei_discover || {
         dei_report_inspection
         exit 1
@@ -72,6 +72,7 @@ DEI_LAST_REPORT=
 DEI_LAST_DISCOVERY=
 DEI_LAST_BLOCKED_DISCOVERY=
 DEI_PASSES=0
+dei_max_passes=${DEI_PON_MAX_PASSES:-${DEI835_MAX_PASSES:-0}}
 dei_slept=0
 dei_phase=active
 dei_recent_outage=0
@@ -191,7 +192,7 @@ while :; do
     fi
     DEI_PASSES=$((DEI_PASSES + 1))
     # Offline simulations can stop after a known number of observations.
-    if [ "${DEI835_MAX_PASSES:-0}" -gt 0 ] && [ "${DEI_PASSES}" -ge "${DEI835_MAX_PASSES}" ]; then break; fi
+    if [ "${dei_max_passes}" -gt 0 ] && [ "${DEI_PASSES}" -ge "${dei_max_passes}" ]; then break; fi
     dei_recent_outage=${DEI_WAITING_FOR_SERVICE}
     if [ "${dei_phase}" = healthy ] || { [ "${dei_phase}" = outage ] && [ "${DEI_WAITING_FOR_SERVICE}" = 0 ]; }; then
         dei_slept=0

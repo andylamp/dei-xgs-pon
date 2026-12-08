@@ -63,7 +63,7 @@ class UninstallEnvTests(unittest.TestCase):
         before = self.helper.current_env()
         self.assertEqual(0, self.helper.run_engine().returncode)
         self.helper.config["CFG_MANAGEMENT_FAILSAFE_DELAY"] = "42"
-        result = self.helper.run_engine(FAIL_WRITE="8311_failsafe_delay")
+        result = self.helper.run_engine(DEI_TEST_FAIL_WRITE="8311_failsafe_delay")
         self.assertNotEqual(0, result.returncode)
         self.assertEqual("42\n", (self.journal / "8311_failsafe_delay.pending").read_text())
         self.assertEqual("30\n", (self.journal / "8311_failsafe_delay").read_text())

@@ -5,7 +5,10 @@ DEI_DIR=${DEI_PON_CONF_DIR:-${DEI835_CONF_DIR:-/ptconf/8311}}
 # Shared location for the watcher PID/lock and the status command.
 # shellcheck disable=SC2034
 DEI_RUN=${DEI_PON_RUN_DIR:-${DEI835_RUN_DIR:-/tmp/dei835}}
-DEI_NET=${DEI835_NET_DIR:-/sys/class/net}
+DEI_NET=${DEI_PON_NET_DIR:-${DEI835_NET_DIR:-/sys/class/net}}
+DEI_ROOT=${DEI_PON_MODULE_ROOT:-${DEI835_MODULE_ROOT:-}}
+DEI_FAILSAFE="${DEI_ROOT}/ptconf/.failsafe"
+DEI_LOG_FILE="${DEI_DIR}/dei-pon.log"
 
 # Both the firmware hook and the worker resolve the same TOML. An explicitly
 # empty selector stays empty so the caller can report a configuration error.
@@ -69,9 +72,8 @@ dei_runtime_config() {
 # the module root, so a timeout never runs a host or shell-function stand-in.
 dei_find_module_command() {
     DEI_MODULE_COMMAND=
-    dei_command_root=${DEI835_MODULE_ROOT:-}
-    dei_command_scope=$(readlink -f "${dei_command_root:-/}" 2>/dev/null) || return 1
-    [ -z "${dei_command_root}" ] || [ "${dei_command_scope}" != / ] || return 1
+    dei_command_scope=$(readlink -f "${DEI_ROOT:-/}" 2>/dev/null) || return 1
+    [ -z "${DEI_ROOT}" ] || [ "${dei_command_scope}" != / ] || return 1
     dei_command_search=${PATH:-}
     while [ -n "${dei_command_search}" ]; do
         dei_command_directory=${dei_command_search%%:*}
@@ -92,15 +94,9 @@ dei_find_module_command() {
     return 1
 }
 
-dei_find_pon_command() {
-    DEI_PON_COMMAND=
-    dei_find_module_command pon || return 1
-    DEI_PON_COMMAND=${DEI_MODULE_COMMAND}
-}
-
 dei_prepare_pon_read() {
     DEI_PON_READ_ERROR=
-    dei_pon_timeout=${DEI835_PON_TIMEOUT_SECONDS:-5}
+    dei_pon_timeout=${DEI_PON_TIMEOUT_SECONDS:-${DEI835_PON_TIMEOUT_SECONDS:-5}}
     case "${dei_pon_timeout}" in
         [1-9] | [12][0-9] | 30) ;;
         *)
@@ -108,32 +104,35 @@ dei_prepare_pon_read() {
             return 1
             ;;
     esac
-    if ! command -v timeout >/dev/null 2>&1 || ! dei_find_pon_command; then
+    if ! command -v timeout >/dev/null 2>&1 || ! dei_find_module_command pon; then
         DEI_PON_READ_ERROR="cannot locate a bounded module PON command; no runtime changes"
         return 1
     fi
 }
 
-dei_read_pon() {
+dei_run_prepared_pon_read() {
     case "$#:${1:-}" in
         1:psg) ;;
         2:gpcg) case "$2" in '' | *[!0-9]*) return 1 ;; *) ;; esac ;;
         *) return 1 ;;
     esac
+    # Only this read-only vendor command is bounded. BusyBox's watchdog may
+    # outlive it briefly, so it must not inherit any installer or worker lock.
+    timeout -s KILL "${dei_pon_timeout}" "${DEI_MODULE_COMMAND}" "$@" 7>&- 8>&- 9>&- 2>/dev/null
+}
+
+dei_read_pon() {
     dei_prepare_pon_read || {
         printf 'ERROR: %s\n' "${DEI_PON_READ_ERROR}" >&2
         return 1
     }
-    # Only this read-only vendor command is bounded. BusyBox's watchdog may
-    # outlive it briefly, so it must not inherit any installer or worker lock.
-    timeout -s KILL "${dei_pon_timeout}" "${DEI_PON_COMMAND}" "$@" 7>&- 8>&- 9>&- 2>/dev/null
+    dei_run_prepared_pon_read "$@"
 }
 
 dei_ready() {
     DEI_READY_ERROR=
     DEI_PON_DOWN=0
-    dei_failsafe="${DEI835_MODULE_ROOT:-}/ptconf/.failsafe"
-    if [ -e "${dei_failsafe}" ] || [ -L "${dei_failsafe}" ]; then
+    if [ -e "${DEI_FAILSAFE}" ] || [ -L "${DEI_FAILSAFE}" ]; then
         DEI_READY_ERROR="firmware failsafe is present; no runtime changes"
         return 1
     fi
@@ -141,7 +140,7 @@ dei_ready() {
         DEI_READY_ERROR=${DEI_PON_READ_ERROR}
         return 1
     }
-    dei_pon=$(dei_read_pon psg) || {
+    dei_pon=$(dei_run_prepared_pon_read psg) || {
         DEI_READY_ERROR="cannot read PON status within the bounded interval; no runtime changes"
         return 1
     }
@@ -203,7 +202,7 @@ dei_report_management() {
 }
 
 dei_log_ready() {
-    for dei_log_path in "${DEI_DIR}/dei835.log" "${DEI_DIR}/dei835.log.old"; do
+    for dei_log_path in "${DEI_LOG_FILE}" "${DEI_LOG_FILE}.old"; do
         if [ -L "${dei_log_path}" ]; then
             echo 'ERROR: runtime log paths must not be symlinks' >&2
             return 1
@@ -213,16 +212,16 @@ dei_log_ready() {
             return 1
         fi
     done
-    if [ ! -e "${DEI_DIR}/dei835.log" ]; then
+    if [ ! -e "${DEI_LOG_FILE}" ]; then
         (
             umask 077
-            : >"${DEI_DIR}/dei835.log"
+            : >"${DEI_LOG_FILE}"
         ) || {
             echo 'ERROR: cannot create the private runtime log' >&2
             return 1
         }
     fi
-    for dei_log_path in "${DEI_DIR}/dei835.log" "${DEI_DIR}/dei835.log.old"; do
+    for dei_log_path in "${DEI_LOG_FILE}" "${DEI_LOG_FILE}.old"; do
         [ -f "${dei_log_path}" ] || continue
         # Reapply private permissions if the current mode cannot be read.
         dei_log_mode=$(stat -c %a "${dei_log_path}" 2>/dev/null) || dei_log_mode=
@@ -242,19 +241,19 @@ dei_flush_log() {
         DEI_LOG_BUFFER=
         return 0
     fi
-    dei_log_size=$(wc -c <"${DEI_DIR}/dei835.log") || {
+    dei_log_size=$(wc -c <"${DEI_LOG_FILE}") || {
         echo 'ERROR: cannot determine runtime log size' >&2
         return 1
     }
     if [ "${dei_log_size}" -gt 32768 ]; then
-        mv -f "${DEI_DIR}/dei835.log" "${DEI_DIR}/dei835.log.old" || {
+        mv -f "${DEI_LOG_FILE}" "${DEI_LOG_FILE}.old" || {
             echo 'ERROR: cannot rotate the runtime log' >&2
             return 1
         }
         dei_log_ready || return 1
     fi
     dei_log_time=$(date '+%Y-%m-%d %H:%M:%S') || dei_log_time='timestamp unavailable'
-    if ! printf '%s\n%s' "${dei_log_time}" "${DEI_LOG_BUFFER}" >>"${DEI_DIR}/dei835.log"; then
+    if ! printf '%s\n%s' "${dei_log_time}" "${DEI_LOG_BUFFER}" >>"${DEI_LOG_FILE}"; then
         echo 'ERROR: cannot persist the runtime log; pending records were retained' >&2
         return 1
     fi
@@ -539,7 +538,7 @@ dei_discover() {
             return 1
         fi
         if ! dei_has_numeric_gems; then
-            if [ -e "${DEI835_MODULE_ROOT:-}/ptconf/.failsafe" ] || [ -L "${DEI835_MODULE_ROOT:-}/ptconf/.failsafe" ]; then
+            if [ -e "${DEI_FAILSAFE}" ] || [ -L "${DEI_FAILSAFE}" ]; then
                 DEI_ERROR="firmware failsafe is present; no runtime changes"
                 return 1
             fi

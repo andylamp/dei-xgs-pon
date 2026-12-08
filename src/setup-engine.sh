@@ -31,7 +31,7 @@ setup_md5_matches() {
     su_actual_md5=$(md5 "$1") && [ "${su_actual_md5}" = "$2" ]
 }
 setup_paths() {
-    SU_ROOT=${LP_ROOT:-${DEI835_MODULE_ROOT:-}}
+    SU_ROOT=${LP_ROOT:-${DEI_PON_MODULE_ROOT:-${DEI835_MODULE_ROOT:-}}}
     SU_STATE="${D:?installer configuration directory is required}/setup-state"
     SU_BACKUP="${SU_STATE}/fwenv.originals"
     SU_FS="${SU_ROOT}/ptconf/.failsafe"
