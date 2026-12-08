@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
 # One record file per allocated bridge port keeps a whole-table scan fast.
 SWITCH_MOCK = r"""#!/bin/sh
-state=${DEI835_MOCK_SWITCH:?}
+state=${DEI_TEST_MOCK_SWITCH:?}
 printf '%s\n' "$*" >>"${state}/calls"
 fail() {
     printf '%s\n' "$*" >>"${state}/errors"
@@ -95,7 +95,7 @@ class ManagementRecoveryTests(unittest.TestCase):
         self.mock = self.module.bin / "switch_cli"
         self.mock.write_text(SWITCH_MOCK)
         self.mock.chmod(0o755)
-        self.module.env["DEI835_MOCK_SWITCH"] = str(self.switch)
+        self.module.env["DEI_TEST_MOCK_SWITCH"] = str(self.switch)
         for interface in ("eth0_0", "eth0_0_1_lct"):
             (self.module.net / interface).touch()
         self.service()
@@ -156,7 +156,7 @@ class ManagementRecoveryTests(unittest.TestCase):
             The private runtime log written by the watcher.
 
         """
-        log = self.module.conf / "dei835.log"
+        log = self.module.conf / "dei-pon.log"
         log.unlink(missing_ok=True)
         result = self.module.invoke("--watch", passes=passes)
         self.module.assert_success(result)
@@ -209,7 +209,7 @@ class ManagementRecoveryTests(unittest.TestCase):
             result.stdout,
         )
         self.assertFalse(self.module.run_dir.exists())
-        self.assertFalse((self.module.conf / "dei835.log").exists())
+        self.assertFalse((self.module.conf / "dei-pon.log").exists())
         self.ports({"3": UNI, LCT: HEALTHY, "9": SERVICE})
         status = self.module.invoke("", script="status.sh")
         self.module.assert_success(status)
@@ -463,7 +463,7 @@ class ManagementRecoveryTests(unittest.TestCase):
 
     def test_unresponsive_switch_is_bounded_without_writes(self) -> None:
         """Stop a stalled table read instead of waiting on every bridge port."""
-        self.module.env["DEI835_SWITCH_TIMEOUT_SECONDS"] = "1"
+        self.module.env["DEI_PON_SWITCH_TIMEOUT_SECONDS"] = "1"
         (self.switch / "hang").touch()
         started = time.monotonic()
         result = self.module.invoke("--check")
@@ -479,7 +479,7 @@ class ManagementRecoveryTests(unittest.TestCase):
         for timeout in ("0", "31", "unbounded"):
             with self.subTest(timeout=timeout):
                 self.idle_line()
-                self.module.env["DEI835_SWITCH_TIMEOUT_SECONDS"] = timeout
+                self.module.env["DEI_PON_SWITCH_TIMEOUT_SECONDS"] = timeout
                 log = self.watch(3)
                 self.assertIn("invalid switch timeout", log)
                 self.assertEqual([], self.lines("calls"))
@@ -523,7 +523,7 @@ class ManagementRecoveryInstallerTests(unittest.TestCase):
         self.conf = self.helper.conf
         self.switch = self.fixture.root / "switch"
         self.switch.mkdir()
-        self.helper.env["DEI835_MOCK_SWITCH"] = str(self.switch)
+        self.helper.env["DEI_TEST_MOCK_SWITCH"] = str(self.switch)
         self.helper.config.write_text("schema_version = 1\n[management_recovery]\nenabled = true\n")
 
     def provide_switch(self, record: str) -> None:

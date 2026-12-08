@@ -46,7 +46,7 @@ class UninstallTests(unittest.TestCase):
         self.library.write_bytes(binary_support.STOCK_BYTES)
         stock = self.fixture.root / "stock-image"
         stock.write_bytes(binary_support.STOCK_BYTES)
-        self.helper.env["LIBPATCH_STOCK_FIXTURE"] = str(stock)
+        self.helper.env["DEI_TEST_STOCK_FIXTURE"] = str(stock)
         for key in MANAGED_SETTINGS:
             self.fixture.state["fwenv"].pop(key, None)
         self.original_env = self.fixture.state["fwenv"].copy()
@@ -144,7 +144,7 @@ class UninstallTests(unittest.TestCase):
         """Avoid creating an unrecoverable baseline when firmware storage cannot be read."""
         self.helper.proxies += (
             '\nfw_printenv() { if [ "$2" = 8311_ping_ip ]; then '
-            'echo "I/O error" >&2; return 1; fi; "$DEI835_MOCK_BIN/fw_printenv" "$@"; }\n'
+            'echo "I/O error" >&2; return 1; fi; "$DEI_TEST_MOCK_BIN/fw_printenv" "$@"; }\n'
         )
         before = self.active_snapshot()
         result = self.helper.invoke("install")
@@ -218,7 +218,7 @@ class UninstallTests(unittest.TestCase):
         self.install_candidate()
         self.helper.proxies += (
             '\nfw_printenv() { if [ "$2" = 8311_failsafe_delay ]; then '
-            'echo 15; echo "read failed" >&2; return 1; fi; "$DEI835_MOCK_BIN/fw_printenv" "$@"; }\n'
+            'echo 15; echo "read failed" >&2; return 1; fi; "$DEI_TEST_MOCK_BIN/fw_printenv" "$@"; }\n'
         )
         before = self.active_snapshot()
         result = self.helper.invoke("uninstall")
@@ -231,9 +231,9 @@ class UninstallTests(unittest.TestCase):
         initial_proxies = self.helper.proxies
         self.helper.proxies += (
             "\nfw_setenv() {\n"
-            '  if [ -f "$DEI835_MOCK_STATE.fail-next" ]; then return 1; fi\n'
-            '  "$DEI835_MOCK_BIN/fw_setenv" "$@" || return 1\n'
-            '  : >"$DEI835_MOCK_STATE.fail-next"\n'
+            '  if [ -f "$DEI_TEST_MOCK_STATE.fail-next" ]; then return 1; fi\n'
+            '  "$DEI_TEST_MOCK_BIN/fw_setenv" "$@" || return 1\n'
+            '  : >"$DEI_TEST_MOCK_STATE.fail-next"\n'
             "}\n"
         )
         result = self.helper.invoke("uninstall", allow_fw=True)
@@ -261,7 +261,7 @@ class UninstallTests(unittest.TestCase):
         self.install_candidate()
         initial_proxies = self.helper.proxies
         self.helper.proxies += (
-            '\nmv() { case "$1" in "$DEI835_CONF_DIR/dei-pon.toml") return 1;; esac; "$DEI_TEST_BUSYBOX" mv "$@"; }\n'
+            '\nmv() { case "$1" in "$DEI_PON_CONF_DIR/dei-pon.toml") return 1;; esac; "$DEI_TEST_BUSYBOX" mv "$@"; }\n'
         )
         result = self.helper.invoke("uninstall", allow_fw=True)
         self.assertNotEqual(0, result.returncode)

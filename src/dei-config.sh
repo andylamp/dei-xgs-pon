@@ -3,25 +3,21 @@
 # Configuration is data: never source/eval it or interpolate it into commands.
 
 dei_config_load() {
-    CFG_CONFIG_ERROR=
     dei_cfg_path=$1
     if [ -z "${dei_cfg_path}" ] || [ ! -f "${dei_cfg_path}" ] || [ ! -r "${dei_cfg_path}" ]; then
-        CFG_CONFIG_ERROR="configuration file is missing or unreadable"
-        printf 'Configuration error: %s\n' "${CFG_CONFIG_ERROR}" >&2
+        echo 'Configuration error: configuration file is missing or unreadable' >&2
         return 1
     fi
     dei_cfg_size=$(wc -c <"${dei_cfg_path}")
     if [ "${dei_cfg_size}" -gt 65536 ]; then
-        CFG_CONFIG_ERROR="configuration exceeds 64 KiB"
-        printf 'Configuration error: %s\n' "${CFG_CONFIG_ERROR}" >&2
+        echo 'Configuration error: configuration exceeds 64 KiB' >&2
         return 1
     fi
     # LF, CR and horizontal tabs may format the file. Other control bytes,
     # including NUL, are rejected before awk can interpret/truncate them.
     dei_cfg_controls=$(LC_ALL=C tr -cd '\000-\010\013\014\016-\037\177' <"${dei_cfg_path}" | wc -c)
     if [ "${dei_cfg_controls}" -ne 0 ]; then
-        CFG_CONFIG_ERROR="configuration contains unsupported control bytes"
-        printf 'Configuration error: %s\n' "${CFG_CONFIG_ERROR}" >&2
+        echo 'Configuration error: configuration contains unsupported control bytes' >&2
         return 1
     fi
     dei_cfg_parsed=$(LC_ALL=C awk '
@@ -185,10 +181,7 @@ dei_config_load() {
         }
         if(values["management.netmask"]!="" && !netmask(values["management.netmask"])) fail("management.netmask must be empty or a contiguous nonzero IPv4 mask")
         for(i=1;i<=field_count;i++) print order[i] "\t" values[order[i]]
-    }' "${dei_cfg_path}") || {
-        CFG_CONFIG_ERROR="configuration validation failed"
-        return 1
-    }
+    }' "${dei_cfg_path}") || return 1
     # A fixed dispatch assigns only schema fields. Values are never shell code.
     # Compute the field separator once per parse, outside the per-field loop.
     dei_cfg_tab=$(printf '\t')
@@ -219,15 +212,12 @@ dei_config_load() {
             management_recovery.enabled) CFG_MANAGEMENT_RECOVERY_ENABLED=${dei_cfg_value} ;;
             storage.persistent_root) CFG_STORAGE_PERSISTENT_ROOT=${dei_cfg_value} ;;
             *)
-                CFG_CONFIG_ERROR="internal parser field mismatch"
+                echo 'Configuration error: internal parser field mismatch' >&2
                 return 1
                 ;;
         esac
     done <<EOF
 ${dei_cfg_parsed}
 EOF
-    # Publish the path used for this configuration alongside its values.
-    # shellcheck disable=SC2034
-    CFG_CONFIG_PATH=${dei_cfg_path}
     return 0
 }

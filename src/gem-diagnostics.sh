@@ -8,8 +8,8 @@ set -u
 md_read_gem_table() (
     md_tool=$(command -v pontop) || return 1
     case "${md_tool}" in /*) ;; *) return 1 ;; esac
-    if [ -n "${DEI835_MODULE_ROOT:-}" ]; then
-        md_root=$(readlink -f "${DEI835_MODULE_ROOT}") && [ -n "${md_root}" ] && [ "${md_root}" != / ] || return 1
+    if [ -n "${DEI_ROOT:-}" ]; then
+        md_root=$(readlink -f "${DEI_ROOT}") && [ -n "${md_root}" ] && [ "${md_root}" != / ] || return 1
         md_path=$(readlink -f "${md_tool}") || return 1
         case "${md_path}" in "${md_root}"/*) ;; *) return 1 ;; esac
     fi
@@ -101,7 +101,7 @@ md_gem_ring() {
 module_gem_snapshot() {
     # Load the verified bundled helpers with the same staged TOML as --check.
     export DEI_PON_CONFIG_PATH="${S}/config.toml"
-    . "${S}/dei-835-lib.sh" || return 1
+    . "${S}/dei-pon-lib.sh" || return 1
     if ! dei_discover; then
         echo 'GEM counters unavailable: selected service discovery is incomplete.'
         return 1

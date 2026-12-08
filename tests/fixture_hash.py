@@ -18,7 +18,7 @@ def fixture_md5(data: bytes) -> str:
         The matching legacy digest or the actual hexadecimal MD5 digest.
 
     """
-    stock_path = os.environ.get("LIBPATCH_STOCK_FIXTURE")
+    stock_path = os.environ.get("DEI_TEST_STOCK_FIXTURE")
     if stock_path:
         stock = Path(stock_path).read_bytes()
         if data == stock:

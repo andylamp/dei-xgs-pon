@@ -58,7 +58,7 @@ class RemoveGuideScriptsTests(unittest.TestCase):
                 self.script,
                 *args,
             ],
-            env={"PATH": os.defpath, "DEI835_MODULE_ROOT": str(self.root)},
+            env={"PATH": os.defpath, "DEI_PON_MODULE_ROOT": str(self.root)},
             capture_output=True,
             check=False,
             text=True,
@@ -131,7 +131,7 @@ class RemoveGuideScriptsTests(unittest.TestCase):
 
     def test_unknown_lct_or_mixed_deployment_preserves_guide_files(self) -> None:
         """Require manual review for an unsupported helper or a partial project install."""
-        for name in ("lctfix.sh", "dei-835-lib.sh", "dei-config.sh"):
+        for name in ("lctfix.sh", "dei-835-lib.sh", "dei-pon-lib.sh", "dei-config.sh"):
             with self.subTest(name=name):
                 flag = self.conf / name
                 flag.write_text("operator file\n")

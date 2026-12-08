@@ -32,12 +32,12 @@ class HookConfigTests(unittest.TestCase):
         self.done = self.module.root / "watcher-exit"
         self.module.run_dir.mkdir()
         self.saved = self.module.conf / "dei-pon.toml"
-        self.log = self.module.conf / "dei835.log"
+        self.log = self.module.conf / "dei-pon.log"
         self.env = {
             **self.helper.env,
             "DEI_PON_CONF_DIR": str(self.module.conf),
             "DEI_PON_RUN_DIR": str(self.module.run_dir),
-            "DEI835_MAX_PASSES": "1",
+            "DEI_PON_MAX_PASSES": "1",
             "DEI_TEST_HOOK_EXIT": str(self.done),
         }
         self.env.pop("DEI_PON_CONFIG_PATH", None)
@@ -47,7 +47,7 @@ class HookConfigTests(unittest.TestCase):
         keyring.rename(self.module.conf / "worker-under-test.sh")
         keyring.write_text(
             """#!/bin/sh
-"$DEI835_MOCK_BIN/sh" "$DEI_PON_CONF_DIR/worker-under-test.sh" "$@"
+"$DEI_TEST_MOCK_BIN/sh" "$DEI_PON_CONF_DIR/worker-under-test.sh" "$@"
 result=$?
 if [ -n "${DEI_TEST_GATE:-}" ]; then
     printf '%s\\n' "$result" >> "$DEI_TEST_GATE.ready"
@@ -122,7 +122,7 @@ exit "$result"
         """An event after verification must repair new drift even while the first worker holds its lock."""
         self.module.configure()
         self.module.state_path.write_text(json.dumps(self.module.state))
-        self.env["DEI835_MAX_PASSES"] = "2"
+        self.env["DEI_PON_MAX_PASSES"] = "2"
         gate = self.module.root / "hold-worker-exit"
         self.env["DEI_TEST_GATE"] = str(gate)
         with gate.open("w") as held:
@@ -153,15 +153,15 @@ exit "$result"
         """A real hook must trigger fresh discovery within one interruptible sleep chunk."""
         self.module.configure()
         self.module.state_path.write_text(json.dumps(self.module.state))
-        self.env["DEI835_MAX_PASSES"] = "3"
+        self.env["DEI_PON_MAX_PASSES"] = "3"
         gate = self.module.root / "healthy-sleep"
         self.env["DEI_TEST_SLEEP_GATE"] = str(gate)
         # Pause the first simulated sleep after convergence. This lets the test
         # submit a new hook after the checks but before the long wait is over.
         sleep_proxy = r"""
 sleep() {
-    "$DEI835_MOCK_BIN/sleep" "$@" || return 1
-    if [ ! -f "$DEI_TEST_SLEEP_GATE.ready" ] && grep -q '^Healthy VLAN 835:' "$DEI_PON_CONF_DIR/dei835.log"; then
+    "$DEI_TEST_MOCK_BIN/sleep" "$@" || return 1
+    if [ ! -f "$DEI_TEST_SLEEP_GATE.ready" ] && grep -q '^Healthy VLAN 835:' "$DEI_PON_CONF_DIR/dei-pon.log"; then
         ( exec 5<"$DEI_TEST_SLEEP_GATE"; printf '0\n' > "$DEI_TEST_SLEEP_GATE.ready"; flock -s 5 )
     fi
 }
@@ -178,7 +178,7 @@ sleep() {
             completed = len(state["calls"])
             state["gems"]["1085"]["enc"] = 0
             self.module.state_path.write_text(json.dumps(state))
-            self.env["DEI835_MAX_PASSES"] = "2"
+            self.env["DEI_PON_MAX_PASSES"] = "2"
             self.helper.success(self.invoke_firmware())
             # The foreground hook returns just before the detached launcher
             # publishes its PID. Keep mock time frozen until that wakeup exists.
@@ -204,7 +204,7 @@ sleep() {
         (self.module.net / "gem-omci").touch()
         members = self.module.state["mappers"]["pmapper1"]["gems"]
         self.module.state["events"] = {"10": {"interfaces": [f"gem{gem}" for gem in members]}, "14": {"stop": True}}
-        self.env["DEI835_MAX_PASSES"] = "14"
+        self.env["DEI_PON_MAX_PASSES"] = "14"
         self.assertIn("Healthy VLAN 835", self.run_hook())
         calls = json.loads(self.module.state_path.read_text())["calls"]
         first_probe = next(index for index, call in enumerate(calls) if call[0] in {"pon", "tc", "ip", "omci_pipe.sh"})
@@ -220,7 +220,7 @@ sleep() {
             (self.module.net / f"gem{gem}").unlink()
         marker = self.helper.module / "ptconf/.failsafe"
         marker.symlink_to(self.module.root / "absent")
-        self.env["DEI835_MAX_PASSES"] = "8"
+        self.env["DEI_PON_MAX_PASSES"] = "8"
         self.run_hook()
         calls = json.loads(self.module.state_path.read_text())["calls"]
         self.assertEqual([["sleep", "10"]] * 6, [call for call in calls if call[0] == "sleep"])

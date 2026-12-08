@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "src"
 OUTPUT = ROOT / "dist"
 VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
-FILES = ("dei-config.sh", "dei-835-lib.sh", "dei-lct.sh", "keyring.sh", "status.sh", "vlan_fixes_hook.sh")
+FILES = ("dei-config.sh", "dei-pon-lib.sh", "dei-lct.sh", "keyring.sh", "status.sh", "vlan_fixes_hook.sh")
 PAYLOADS = (
     *FILES,
     "libponnet-patch.sh",
@@ -32,7 +32,8 @@ header = r"""#!/bin/sh
 set -u
 D=${DEI_PON_CONF_DIR:-${DEI835_CONF_DIR:-/ptconf/8311}}
 R=${DEI_PON_RUN_DIR:-${DEI835_RUN_DIR:-/tmp/dei835}}
-FIRMWARE_LOCK=${DEI835_FIRMWARE_LOCK:-/tmp/8311-fix-vlans.lock}
+FIRMWARE_LOCK=${DEI_PON_FIRMWARE_LOCK:-${DEI835_FIRMWARE_LOCK:-/tmp/8311-fix-vlans.lock}}
+SKIP_START=${DEI_PON_SKIP_START:-${DEI835_SKIP_START:-0}}
 CONFIG_BEFORE="${D}/setup-state/dei-pon.toml.before"
 ACTION=check
 CONFIG_INPUT=${DEI_PON_CONFIG_PATH-${DEI835_CONFIG_PATH:-}}
@@ -108,8 +109,11 @@ for name, previous in PREVIOUS.items():
 parts.extend((
     "        *) return 1;;\n    esac\n}\n",
     f'PAYLOADS="{" ".join(PAYLOADS)}"\n',
+    f'FILES="{" ".join(FILES)}"\n',
+    "RETIRED_LIBRARY=dei-835-lib.sh\n",
+    # Remove the hook first and the retired shared library last.
+    f'MANAGED_PATHS="{" ".join(reversed(FILES))} ${{RETIRED_LIBRARY}}"\n',
     r"""
-FILES="dei-config.sh dei-835-lib.sh dei-lct.sh keyring.sh status.sh vlan_fixes_hook.sh"
 for name in ${PAYLOADS}; do
     expected=$(new_hash "${name}") && actual=$(sha "${S}/${name}") && [ "${expected}" = "${actual}" ] || die "Payload checksum failed: ${name}"
     sh -n "${S}/${name}" || die "Payload syntax failed: ${name}"
@@ -134,8 +138,8 @@ runtime_file_check() {
         RUNTIME_FILE_STATE=absent
         return 0
     fi
-    installed_digest=$(sha "${D}/$1") && bundled_digest=$(new_hash "$1") || return 1
-    if [ "${installed_digest}" = "${bundled_digest}" ]; then
+    installed_digest=$(sha "${D}/$1") || return 1
+    if bundled_digest=$(new_hash "$1") && [ "${installed_digest}" = "${bundled_digest}" ]; then
         RUNTIME_FILE_STATE=current
     elif previous_hash "$1" | grep -Fxq "${installed_digest}"; then
         RUNTIME_FILE_STATE=previous
@@ -146,17 +150,19 @@ runtime_file_check() {
 }
 runtime_files_check() {
     RUNTIME_PRESENT=0
-    for runtime_name in ${FILES}; do
+    for runtime_name in ${MANAGED_PATHS}; do
         runtime_file_check "${runtime_name}" || return 1
         if [ "${RUNTIME_FILE_STATE}" != absent ]; then RUNTIME_PRESENT=1; fi
     done
 }
+runtime_file_remove() {
+    runtime_file_check "$1" || return 1
+    [ "${RUNTIME_FILE_STATE}" = absent ] || rm "${D}/$1"
+}
 runtime_files_remove() {
     runtime_files_check || return 1
-    # Stop event-driven startup first; the caller holds firmware and worker locks.
-    for runtime_name in vlan_fixes_hook.sh keyring.sh status.sh dei-lct.sh dei-835-lib.sh dei-config.sh; do
-        runtime_file_check "${runtime_name}" || return 1
-        if [ "${RUNTIME_FILE_STATE}" != absent ]; then rm "${D}/${runtime_name}" || return 1; fi
+    for runtime_name in ${MANAGED_PATHS}; do
+        runtime_file_remove "${runtime_name}" || return 1
     done
 }
 worker_paths_check() {
@@ -210,7 +216,7 @@ if [ "${ACTION}" = uninstall ]; then
     uninstall_runtime_check || die "Runtime removal preflight failed"
     uninstall_env_plan || die "Firmware recovery preflight failed"
     if [ "${UNINSTALL_PREVIEW}" = 1 ]; then
-        for name in ${FILES}; do
+        for name in ${MANAGED_PATHS}; do
             if [ -f "${D}/${name}" ]; then printf 'Would remove active file: %s\n' "${D}/${name}"; fi
         done
         if [ -d "${D}/setup-state" ]; then
@@ -350,6 +356,7 @@ fi
 
 if [ "${ACTION}" = check ]; then
     setup_check_snapshot_reads "${S}/backup-read-error" || die "Cannot establish original firmware settings"
+    if [ -f "${D}/${RETIRED_LIBRARY}" ]; then echo "Install will retire the verified ${RETIRED_LIBRARY} after publishing its replacement."; fi
     echo "Check complete. No configuration, environment, MIB or binary changes were made."
     exit 0
 fi
@@ -372,6 +379,7 @@ for name in ${FILES}; do
     fi
 done
 atomic_copy "${S}/config.toml" "${D}/dei-pon.toml" 600 || die "Cannot save configuration"
+runtime_file_remove "${RETIRED_LIBRARY}" || die "Cannot retire prior shared library; review the file and retry install"
 lp_unlock_worker
 
 INSTALL_AUDIT_PHASE=setup-application
@@ -394,11 +402,11 @@ if [ "${SETUP_REBOOT_REQUIRED:-0}" = 1 ]; then
 elif [ -e "${LP_ROOT}/ptconf/.failsafe" ]; then
     INSTALL_AUDIT_PHASE=maintenance-pending
     echo "Your firmware failsafe remains present; automatic runtime work is deferred until maintenance is complete."
-elif [ "${CFG_WATCHER_ENABLED}" = true ] && [ "${DEI835_SKIP_START:-0}" != 1 ]; then
+elif [ "${CFG_WATCHER_ENABLED}" = true ] && [ "${SKIP_START}" != 1 ]; then
     INSTALL_AUDIT_PHASE=watcher-started
     DEI_PON_CONFIG_PATH="${D}/dei-pon.toml" DEI_PON_CONF_DIR="${D}" DEI_PON_RUN_DIR="${R}" sh "${D}/vlan_fixes_hook.sh" 8>&- || die "Installed, but watcher launch failed"
     echo "Event worker requested. Check: sh ${D}/status.sh"
-elif [ "${CFG_WATCHER_ENABLED}" = false ] && [ "${DEI835_SKIP_START:-0}" != 1 ]; then
+elif [ "${CFG_WATCHER_ENABLED}" = false ] && [ "${SKIP_START}" != 1 ]; then
     INSTALL_AUDIT_PHASE=runtime-once
     DEI_PON_CONFIG_PATH="${D}/dei-pon.toml" DEI_PON_CONF_DIR="${D}" sh "${D}/keyring.sh" --once 8>&- || die "Setup saved; one-shot runtime application is pending. Retry after PON provisioning settles."
     echo "Runtime settings applied once; automatic event repairs are disabled."

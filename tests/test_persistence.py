@@ -88,7 +88,7 @@ from pathlib import Path
 import re
 import sys
 
-state_path = Path(os.environ["DEI835_MOCK_STATE"])
+state_path = Path(os.environ["DEI_TEST_MOCK_STATE"])
 state = json.loads(state_path.read_text())
 name = Path(sys.argv[0]).name
 args = sys.argv[1:]
@@ -191,7 +191,7 @@ try:
             if "replace_gems" in event:
                 state["gems"] = event["replace_gems"]
             if "config_text" in event:
-                (Path(os.environ["DEI835_CONF_DIR"]) / "dei-pon.toml").write_text(event["config_text"])
+                (Path(os.environ["DEI_PON_CONF_DIR"]) / "dei-pon.toml").write_text(event["config_text"])
             ports = state.get("omci_port_id_sequences", {}).get(gem_id, [])
             if ports:
                 port_id = str(ports[min(index, len(ports) - 1)])
@@ -263,21 +263,21 @@ try:
         if "pon_state" in event:
             state["pon_state"] = event["pon_state"]
         if "config_text" in event:
-            (Path(os.environ["DEI835_CONF_DIR"]) / "dei-pon.toml").write_text(event["config_text"])
+            (Path(os.environ["DEI_PON_CONF_DIR"]) / "dei-pon.toml").write_text(event["config_text"])
         if event.get("failsafe"):
-            failsafe = Path(os.environ["DEI835_MODULE_ROOT"]) / "ptconf" / ".failsafe"
+            failsafe = Path(os.environ["DEI_PON_MODULE_ROOT"]) / "ptconf" / ".failsafe"
             failsafe.parent.mkdir(parents=True, exist_ok=True)
             failsafe.touch()
         if event.get("stop"):
-            (Path(os.environ["DEI835_RUN_DIR"]) / "stop").touch()
+            (Path(os.environ["DEI_PON_RUN_DIR"]) / "stop").touch()
         for port, record in event.get("switch", {}).items():
-            target = Path(os.environ["DEI835_MOCK_SWITCH"]) / ("port." + port)
+            target = Path(os.environ["DEI_TEST_MOCK_SWITCH"]) / ("port." + port)
             if record is None:
                 target.unlink(missing_ok=True)
             else:
                 target.write_text(record + "\n")
         for interface in event.get("interfaces", []):
-            (Path(os.environ["DEI835_NET_DIR"]) / interface).touch()
+            (Path(os.environ["DEI_PON_NET_DIR"]) / interface).touch()
     else:
         raise AssertionError("Unexpected fake device command: " + name)
 except Exception as error:
@@ -425,7 +425,7 @@ class PersistenceTests(unittest.TestCase):
 
     def setUp(self) -> None:
         """Create isolated module files and replace device commands with controlled fakes."""
-        self.temporary = tempfile.TemporaryDirectory(prefix="dei835-test-")
+        self.temporary = tempfile.TemporaryDirectory(prefix="dei-pon-test-")
         self.root = Path(self.temporary.name)
         self.conf = self.root / "conf"
         self.run_dir = self.root / "run"
@@ -434,7 +434,7 @@ class PersistenceTests(unittest.TestCase):
         self.bin = self.module / "bin"
         for path in (self.conf, self.net, self.bin):
             path.mkdir(parents=True)
-        for name in ("dei-835-lib.sh", "keyring.sh", "status.sh", "dei-config.sh"):
+        for name in ("dei-pon-lib.sh", "keyring.sh", "status.sh", "dei-config.sh"):
             shutil.copyfile(SOURCE / name, self.conf / name)
         program = self.bin / "mock_device.py"
         program.write_text(MOCK_PROGRAM)
@@ -449,19 +449,16 @@ class PersistenceTests(unittest.TestCase):
         self.state_path = self.root / "state.json"
         self.state = initial_state()
         self.env = {
-            **os.environ,
+            **{key: value for key, value in os.environ.items() if not key.startswith(("DEI_PON_", "DEI835_"))},
             "PATH": str(self.bin) + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"),
-            "DEI835_CONF_DIR": str(self.conf),
-            "DEI835_RUN_DIR": str(self.run_dir),
-            "DEI835_NET_DIR": str(self.net),
-            "DEI835_MODULE_ROOT": str(self.module),
-            "DEI835_MOCK_STATE": str(self.state_path),
-            "DEI835_MOCK_BIN": str(self.bin),
-            "DEI835_SETTLE_SECONDS": "0",
-            "DEI835_POLL_SECONDS": "0",
+            "DEI_PON_CONF_DIR": str(self.conf),
+            "DEI_PON_RUN_DIR": str(self.run_dir),
+            "DEI_PON_NET_DIR": str(self.net),
+            "DEI_PON_MODULE_ROOT": str(self.module),
+            "DEI_TEST_MOCK_STATE": str(self.state_path),
+            "DEI_TEST_MOCK_BIN": str(self.bin),
+            "DEI_PON_SETTLE_SECONDS": "0",
         }
-        for selector in ("DEI_PON_CONFIG_PATH", "DEI835_CONFIG_PATH", "DEI_PON_CONF_DIR", "DEI_PON_RUN_DIR"):
-            self.env.pop(selector, None)
 
     def tearDown(self) -> None:
         """Remove the temporary filesystem created for this test."""
@@ -492,12 +489,12 @@ class PersistenceTests(unittest.TestCase):
         # ip/tc/sleep. Functions must intercept those commands too. Source the
         # actual script after installing proxies, retaining target shell syntax.
         proxies = "\n".join(
-            f'{name}() {{ "$DEI835_MOCK_BIN/{name}" "$@"; }}' for name in ("ip", "tc", "pon", "sleep", "fw_printenv")
+            f'{name}() {{ "$DEI_TEST_MOCK_BIN/{name}" "$@"; }}' for name in ("ip", "tc", "pon", "sleep", "fw_printenv")
         )
         launcher = proxies + '\nscript=$1; shift; . "$script"\n'
         result = subprocess.run(
             [BUSYBOX, "ash", "-c", launcher, "offline-test", str(self.conf / script), *([mode] if mode else [])],
-            env={**self.env, "DEI835_MAX_PASSES": str(passes)},
+            env={**self.env, "DEI_PON_MAX_PASSES": str(passes)},
             text=True,
             capture_output=True,
             timeout=30,
@@ -590,7 +587,7 @@ class PersistenceTests(unittest.TestCase):
         self.assertEqual(before["gems"], self.state["gems"])
         self.assertEqual(before["mappers"], self.state["mappers"])
         self.assertFalse(self.run_dir.exists())
-        self.assertFalse((self.conf / "dei835.log").exists())
+        self.assertFalse((self.conf / "dei-pon.log").exists())
 
     def test_once_repairs_only_exact_rule_and_internet_gems(self) -> None:
         """Verify that a single repair changes only the recognized Internet service."""
@@ -853,7 +850,7 @@ class PersistenceTests(unittest.TestCase):
         self.state["omci_set_replies"] = {"1084": "errorcode=-16 PRIVATE-OMCI-FIXTURE\n"}
         result = self.invoke()
         self.assertNotEqual(0, result.returncode)
-        log = (self.conf / "dei835.log").read_text()
+        log = (self.conf / "dei-pon.log").read_text()
         self.assertIn("apply failed: errorcode=-16", result.stdout)
         self.assertIn("apply failed: errorcode=-16", log)
         self.assertNotIn("PRIVATE-OMCI-FIXTURE", result.stdout + result.stderr + log)
@@ -864,7 +861,7 @@ class PersistenceTests(unittest.TestCase):
         self.state["omci_readback_replies"] = {"1084": "errorcode=0 attr_data=00 PRIVATE-OMCI-FIXTURE\n"}
         result = self.invoke()
         self.assertNotEqual(0, result.returncode)
-        log = (self.conf / "dei835.log").read_text()
+        log = (self.conf / "dei-pon.log").read_text()
         self.assertIn("readback failed: errorcode=0", result.stdout)
         self.assertNotIn("PRIVATE-OMCI-FIXTURE", result.stdout + result.stderr + log)
 
@@ -1087,12 +1084,12 @@ class PersistenceTests(unittest.TestCase):
 
     def test_unresponsive_pon_status_is_bounded_without_device_mutations(self) -> None:
         """Stop a stalled read-only PON query without hanging runtime validation."""
-        self.env["DEI835_PON_TIMEOUT_SECONDS"] = "1"
+        self.env["DEI_PON_TIMEOUT_SECONDS"] = "1"
         pon = self.bin / "pon"
         pon.write_text(
             "#!/usr/bin/env python3\n"
             "import os, pathlib, time\n"
-            "pathlib.Path(os.environ['DEI835_MODULE_ROOT'], 'pon-started').touch()\n"
+            "pathlib.Path(os.environ['DEI_PON_MODULE_ROOT'], 'pon-started').touch()\n"
             "time.sleep(60)\n"
         )
         started = time.monotonic()
@@ -1108,7 +1105,7 @@ class PersistenceTests(unittest.TestCase):
         """Reject a host command when a different synthetic module root is selected."""
         unrelated = self.root / "other-module"
         unrelated.mkdir()
-        self.env["DEI835_MODULE_ROOT"] = str(unrelated)
+        self.env["DEI_PON_MODULE_ROOT"] = str(unrelated)
         result = self.invoke()
         self.assertNotEqual(0, result.returncode)
         self.assertIn("cannot locate a bounded module PON command", result.stdout)
@@ -1120,7 +1117,7 @@ class PersistenceTests(unittest.TestCase):
         for timeout in ("0", "31", "unbounded"):
             with self.subTest(timeout=timeout):
                 self.state = initial_state()
-                self.env["DEI835_PON_TIMEOUT_SECONDS"] = timeout
+                self.env["DEI_PON_TIMEOUT_SECONDS"] = timeout
                 result = self.invoke()
                 self.assertNotEqual(0, result.returncode)
                 self.assertIn("invalid PON status timeout", result.stdout)
@@ -1198,7 +1195,7 @@ class PersistenceTests(unittest.TestCase):
         """Verify that status reads actual service GEMs and never changes configuration."""
         self.state = initial_state(NATIVE_RULE)
         # Avoid conflating an absent optional log with device inspection.
-        (self.conf / "dei835.log").write_text("test fixture\n")
+        (self.conf / "dei-pon.log").write_text("test fixture\n")
         result = self.invoke("", script="status.sh")
         self.assert_success(result)
         self.assertEqual([], self.state["mutations"])
@@ -1225,7 +1222,7 @@ class PersistenceTests(unittest.TestCase):
 
     def test_status_bounds_a_hanging_gem_counter_query(self) -> None:
         """Bound each counter read and continue reporting the remaining GEMs."""
-        self.env["DEI835_PON_TIMEOUT_SECONDS"] = "1"
+        self.env["DEI_PON_TIMEOUT_SECONDS"] = "1"
         pon = self.bin / "pon"
         contents = pon.read_text()
         needle = '            assert len(args) == 2 and args[0] == "gpcg", args\n'
@@ -1350,11 +1347,21 @@ class PersistenceTests(unittest.TestCase):
 
     def test_explicit_missing_config_never_falls_back(self) -> None:
         """Verify that explicit missing config never falls back."""
-        self.env["DEI835_CONFIG_PATH"] = str(self.root / "missing.toml")
+        self.env["DEI_PON_CONFIG_PATH"] = str(self.root / "missing.toml")
         result = self.invoke()
         self.assertNotEqual(0, result.returncode)
         self.assertIn("explicit runtime configuration", result.stdout)
         self.assertEqual([], self.state["mutations"])
+
+    def test_neutral_directory_overrides_take_precedence_over_legacy_inputs(self) -> None:
+        """Exercise directory overrides through the installed status entry point."""
+        for suffix in ("CONF_DIR", "RUN_DIR", "NET_DIR", "MODULE_ROOT"):
+            self.env[f"DEI835_{suffix}"] = str(self.root / "unused")
+        self.state = initial_state(NATIVE_RULE)
+        self.assert_success(self.invoke("", script="status.sh"))
+        for suffix in ("CONF_DIR", "RUN_DIR", "NET_DIR", "MODULE_ROOT"):
+            self.env[f"DEI835_{suffix}"] = self.env.pop(f"DEI_PON_{suffix}")
+        self.assert_success(self.invoke("", script="status.sh"))
 
     def test_invalid_stored_config_never_falls_back(self) -> None:
         """Verify that invalid stored config never falls back."""
@@ -1409,7 +1416,7 @@ class PersistenceTests(unittest.TestCase):
         module = self.root / "module"
         (module / "ptconf").mkdir(parents=True)
         (module / "ptconf" / ".failsafe").touch()
-        self.env["DEI835_MODULE_ROOT"] = str(module)
+        self.env["DEI_PON_MODULE_ROOT"] = str(module)
         result = self.invoke()
         self.assertNotEqual(0, result.returncode)
         self.assertIn("firmware failsafe", result.stdout)
@@ -1420,7 +1427,7 @@ class PersistenceTests(unittest.TestCase):
         """Verify that failsafe appearing during settle blocks all writes."""
         module = self.root / "module"
         (module / "ptconf").mkdir(parents=True)
-        self.env["DEI835_MODULE_ROOT"] = str(module)
+        self.env["DEI_PON_MODULE_ROOT"] = str(module)
         self.state["events"] = {"1": {"failsafe": True}}
         result = self.invoke()
         self.assertNotEqual(0, result.returncode)
@@ -1435,19 +1442,19 @@ class PersistenceTests(unittest.TestCase):
         result = self.invoke()
         self.assert_success(result)
         self.assertEqual([], self.state["mutations"])
-        log = (self.conf / "dei835.log").read_text()
+        log = (self.conf / "dei-pon.log").read_text()
         self.assertIn("VLAN 835: mapper=pmapper1", log)
         self.assertIn("GEMs=1084 1085 1086 1087", log)
         for gem in (1084, 1085, 1086, 1087):
             self.assertIn(f"GEM {gem}: role=unicast-data", log)
         self.assertIn("encryption=3 target-encryption=3", log)
-        self.assertEqual(0o600, (self.conf / "dei835.log").stat().st_mode & 0o777)
+        self.assertEqual(0o600, (self.conf / "dei-pon.log").stat().st_mode & 0o777)
 
     def test_runtime_log_symlinks_block_writes_without_touching_targets(self) -> None:
         """Refuse either log-path symlink before any device mutation occurs."""
         target = self.root / "private-target"
         target.write_text("PRIVATE-LOG-FIXTURE\n")
-        for name in ("dei835.log", "dei835.log.old"):
+        for name in ("dei-pon.log", "dei-pon.log.old"):
             with self.subTest(name=name):
                 self.state = initial_state()
                 link = self.conf / name
@@ -1462,7 +1469,7 @@ class PersistenceTests(unittest.TestCase):
 
     def test_nonregular_runtime_log_blocks_once_and_watch_before_mutations(self) -> None:
         """Propagate an unusable log path instead of reporting a successful repair."""
-        (self.conf / "dei835.log").mkdir()
+        (self.conf / "dei-pon.log").mkdir()
         for mode in ("--once", "--watch"):
             with self.subTest(mode=mode):
                 self.state = initial_state()
@@ -1475,12 +1482,12 @@ class PersistenceTests(unittest.TestCase):
         """Retain the old log while making both current and rotated files private."""
         self.state = initial_state(NATIVE_RULE)
         previous = "old runtime record\n" * 2000
-        log = self.conf / "dei835.log"
+        log = self.conf / "dei-pon.log"
         log.write_text(previous)
         log.chmod(0o644)
         result = self.invoke()
         self.assert_success(result)
-        old = self.conf / "dei835.log.old"
+        old = self.conf / "dei-pon.log.old"
         self.assertEqual(previous, old.read_text())
         self.assertEqual(0o600, old.stat().st_mode & 0o777)
         self.assertEqual(0o600, log.stat().st_mode & 0o777)
@@ -1490,11 +1497,11 @@ class PersistenceTests(unittest.TestCase):
         assert BUSYBOX is not None
         # Change the destination between the log-size check and the append.
         script = r"""
-. "$DEI835_CONF_DIR/dei-835-lib.sh"
+. "$DEI_PON_CONF_DIR/dei-pon-lib.sh"
 DEI_LOG_BUFFER='retained audit fixture'
 date() {
-    mv "$DEI835_CONF_DIR/dei835.log" "$DEI835_CONF_DIR/before-append" || return 1
-    mkdir "$DEI835_CONF_DIR/dei835.log" || return 1
+    mv "$DEI_PON_CONF_DIR/dei-pon.log" "$DEI_PON_CONF_DIR/before-append" || return 1
+    mkdir "$DEI_PON_CONF_DIR/dei-pon.log" || return 1
     printf 'test timestamp\n'
 }
 dei_flush_log && exit 90
@@ -1518,7 +1525,7 @@ printf '%s\n' "$DEI_LOG_BUFFER"
         self.state = initial_state(NATIVE_RULE)
         result = self.invoke("--watch", passes=5)
         self.assert_success(result)
-        log = (self.conf / "dei835.log").read_text()
+        log = (self.conf / "dei-pon.log").read_text()
         self.assertEqual(1, log.count("Discovery source:"))
         for gem in (1084, 1085, 1086, 1087):
             self.assertEqual(1, log.count(f"GEM {gem}: role=unicast-data"))
@@ -1534,7 +1541,7 @@ printf '%s\n' "$DEI_LOG_BUFFER"
         self.state["mappers"]["pmapper1"] = replacement
         self.state["gems"] = replacement_gems
         self.assert_success(self.invoke("--watch", passes=2))
-        log = (self.conf / "dei835.log").read_text()
+        log = (self.conf / "dei-pon.log").read_text()
         self.assertEqual(2, log.count("Discovery source:"))
         self.assertIn("GEMs=401 9021 45000", log)
         for gem in replacement["gems"]:
@@ -1550,7 +1557,7 @@ printf '%s\n' "$DEI_LOG_BUFFER"
         self.assertIn("multicast=1", result.stdout)
         self.assertIn("Discovery blocked:", result.stdout)
         self.assertEqual([], self.state["mutations"])
-        self.assertFalse((self.conf / "dei835.log").exists())
+        self.assertFalse((self.conf / "dei-pon.log").exists())
 
     def test_ambiguous_discovery_does_not_report_a_selected_mapper(self) -> None:
         """Avoid presenting the first candidate as selected when discovery is ambiguous."""
@@ -1566,7 +1573,7 @@ printf '%s\n' "$DEI_LOG_BUFFER"
         self.state["gems"]["1087"]["mc"] = 1
         result = self.invoke("--watch", passes=4)
         self.assert_success(result)
-        log = (self.conf / "dei835.log").read_text()
+        log = (self.conf / "dei-pon.log").read_text()
         self.assertEqual(1, log.count("Discovery source:"))
         self.assertEqual(1, log.count("GEM 1087: role=multicast"))
         self.assertEqual([], self.state["mutations"])
@@ -1581,7 +1588,7 @@ printf '%s\n' "$DEI_LOG_BUFFER"
         self.assertIn("2046", result.stdout)
         self.assertNotIn("role=unicast-data", result.stdout)
         self.assertEqual([], self.state["mutations"])
-        self.assertFalse((self.conf / "dei835.log").exists())
+        self.assertFalse((self.conf / "dei-pon.log").exists())
 
     def test_status_reads_recognized_installation_audit_without_modifying_it(self) -> None:
         """Include the latest installer findings while preserving the audit file."""
@@ -1607,7 +1614,7 @@ printf '%s\n' "$DEI_LOG_BUFFER"
         """Keep unrelated target contents private when a managed log is a symlink."""
         target = self.root / "private-status-target"
         target.write_text("DEI-PON-INSTALL-AUDIT-v1\nPRIVATE-STATUS-FIXTURE\n")
-        for name in ("dei835.log", "install.log"):
+        for name in ("dei-pon.log", "install.log"):
             with self.subTest(name=name):
                 link = self.conf / name
                 link.symlink_to(target)
@@ -1621,7 +1628,7 @@ printf '%s\n' "$DEI_LOG_BUFFER"
 
     def test_status_refuses_a_nonregular_managed_log(self) -> None:
         """Report an invalid log destination without opening or changing it."""
-        (self.conf / "dei835.log").mkdir()
+        (self.conf / "dei-pon.log").mkdir()
         result = self.invoke("", script="status.sh")
         self.assertNotEqual(0, result.returncode)
         self.assertIn("not a regular managed file", result.stdout)

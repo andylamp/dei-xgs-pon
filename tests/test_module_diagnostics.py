@@ -14,7 +14,7 @@ from pathlib import Path
 
 # Runtime validation has its own tests and needs a stable readiness response.
 # Only the installer assessment and timed observation consume this sequence.
-if os.environ.get("DEI_PON_CONF_DIR", os.environ.get("DEI835_CONF_DIR")) != os.environ["DEI_TEST_MAIN_CONF"]:
+if os.environ.get("DEI_PON_CONF_DIR") != os.environ["DEI_TEST_MAIN_CONF"]:
     print("errorcode=0 current=51 previous=40 time_curr=100")
     raise SystemExit(0)
 source = Path(os.environ["DEI_TEST_PON_SAMPLES"])
@@ -23,7 +23,7 @@ counter = source.with_suffix(".counter")
 index = int(counter.read_text()) if counter.exists() else 0
 record = data[min(index, len(data) - 1)]
 counter.write_text(str(index + 1))
-module = Path(os.environ["DEI835_MODULE_ROOT"])
+module = Path(os.environ["DEI_PON_MODULE_ROOT"])
 (module / "proc/uptime").write_text(str(record["uptime"]) + ".00 0.00\\n")
 print(record["reply"])
 """
@@ -71,7 +71,7 @@ class ModuleDiagnosticsTests(unittest.TestCase):
     def assert_read_only(self) -> None:
         """Verify no setup, runtime, library, or installation audit was saved."""
         self.helper.assert_runtime_absent()
-        for name in ("install.log", "dei-pon.toml", "setup-state", "dei835-originals", "dei-835-lib.sh"):
+        for name in ("install.log", "dei-pon.toml", "setup-state", "dei835-originals", "dei-pon-lib.sh"):
             self.assertFalse((self.helper.conf / name).exists(), name)
         self.assertEqual([], self.helper.fixture.state["mutations"])
 
