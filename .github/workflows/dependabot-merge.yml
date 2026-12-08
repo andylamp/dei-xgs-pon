@@ -14,7 +14,7 @@ permissions:
 jobs:
   merge:
     if: >-
-      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.path == '.github/workflows/ci.yml' &&
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.actor.login == 'dependabot[bot]' &&
@@ -42,7 +42,7 @@ jobs:
       - name: Merge the tested Dependabot commit
         shell: bash
         run: |
-          # The workflow_run payload can omit its associated pull requests.
+          # Resolve the open PR for this tested branch push.
           pr_number=$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" \
             -f state=open -f base="$BASE_BRANCH" -f head="$GITHUB_REPOSITORY_OWNER:$HEAD_BRANCH" |
             jq -r '
